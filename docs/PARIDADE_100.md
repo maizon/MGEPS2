@@ -6,7 +6,7 @@ Sem prova, não conta. É a regra ECC da casa.
 
 | Sistema | Peso | Estado em 2026-12-30 | Prova que falta |
 | --- | ---: | --- | --- |
-| Renderer GS/VU1 (DMA, texturas, fog, luz) | 20 | 0 — não existe ainda | Triângulo → malha texturizada no alvo, fps medido |
+| Renderer GS/VU1 (DMA, texturas, fog, luz) | 20 | Triângulo girando no GS compila para o EE (ELF MIPS, PS2SDK) | Rodar no PCSX2/PS2 real, textura, VU1, fps medido |
 | Streaming de mundo (chunks, LOD, mídia) | 15 | Fila de prioridade + grade/LOD testados | Leitura real USB/SMB/HDD sem travar o frame |
 | Colisão e física | 10 | AABB/esfera/raio/resolução XZ testados | Personagem e veículo colidindo no alvo |
 | Entidades e IA (pedestres, tráfego, polícia) | 10 | Pool de entidades com handles testado | Agentes andando/dirigindo em cena de teste |
@@ -19,6 +19,6 @@ Sem prova, não conta. É a regra ECC da casa.
 | Ferramentas (conversor + orçamento) | 5 | 0 | Converter malha de teste e gerar chunk válido |
 | HUD, menus e save | 4 | 0 | HUD desenhado e save em memory card |
 
-**Total honesto hoje: ~7%.** O caminho até 100% é a ordem da tabela de
+**Total honesto hoje: ~9%.** O caminho até 100% é a ordem da tabela de
 cima para baixo, começando pelo renderer: sem ele, nada do resto aparece
 na tela do PS2.

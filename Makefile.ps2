@@ -1,0 +1,13 @@
+# Build para o PS2 (EE). Requer PS2DEV/PS2SDK no ambiente.
+EE_BIN = build/mgeps2.elf
+EE_OBJS = build/ps2_main.o
+EE_LIBS = -ldraw -lgraph -lpacket -ldma -lm
+
+all: $(EE_BIN)
+
+build/ps2_main.o: src/platform/ps2/main.c
+	mkdir -p build
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+
+include $(PS2SDK)/samples/Makefile.pref
+include $(PS2SDK)/samples/Makefile.eeglobal
