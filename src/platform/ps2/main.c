@@ -271,6 +271,27 @@ static void init_gs(void)
 
     graph_initialize(frame[0].address, SCREEN_W, SCREEN_H,
                      GS_PSM_32, 0, 0);
+
+    /* Ambiente de desenho UMA vez, como os samples cube/teapot.
+     * Prova local no PCSX2 (2026-12-30, screenshots analisados):
+     * chamar draw_setup_environment a cada frame deixa a tela
+     * preta mesmo com o ELF a 59 fps; setup uma vez +
+     * draw_framebuffer por frame apresenta. Era a causa da
+     * tela preta no ARMSX2/PCSX2. */
+    {
+        packet_t *packet = packet_init(64, PACKET_NORMAL);
+        if (packet != NULL) {
+            qword_t *q = packet->data;
+            q = draw_setup_environment(q, 0, &frame[0], &zbuffer);
+            q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+            q = draw_finish(q);
+            dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
+                                    q - packet->data, 0, 0);
+            dma_wait_fast();
+            draw_wait_finish();
+            packet_free(packet);
+        }
+    }
 }
 
 
@@ -367,6 +388,12 @@ static void upload_texture(void)
                 clut_cfg.address = clut_addr;
                 clut_cfg.psm = GS_PSM_32;
                 clut_cfg.load_method = CLUT_LOAD;
+                /* Transferencia de textura = DMA chain (sample
+                 * draw/texture); send_normal trava o GIF. */
+                dma_channel_send_chain(DMA_CHANNEL_GIF, packet->data,
+                                       q - packet->data, 0, 0);
+                dma_wait_fast();
+                q = packet->data;
                 q = draw_texturebuffer(q, 0, &texture, &clut_cfg);
                 q = draw_finish(q);
                 dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
@@ -385,6 +412,10 @@ static void upload_texture(void)
     q = draw_texture_transfer(q, tex_pixels, TEX_SIZE, TEX_SIZE,
                               GS_PSM_32, texture.address, texture.width);
     q = draw_texture_flush(q);
+    dma_channel_send_chain(DMA_CHANNEL_GIF, packet->data,
+                           q - packet->data, 0, 0);
+    dma_wait_fast();
+    q = packet->data;
     q = draw_texturebuffer(q, 0, &texture, &clut_cfg);
     q = draw_finish(q);
     dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
@@ -1596,9 +1627,19 @@ static void audio_init_best_effort(void)
 {
     audsrv_fmt_t format;
     aud_libsd = SifLoadModule("rom0:LIBSD", 0, NULL);
-    aud_mod_id = SifExecModuleBuffer(_binary_audsrv_irx_start,
-        (u32)(_binary_audsrv_irx_end - _binary_audsrv_irx_start),
-        0, NULL, &aud_mod_res);
+    /* Prova local PCSX2 2026-12-30: SifExecModuleBuffer do
+     * audsrv embutido "carrega" mas o servidor RPC nunca
+     * registra e audsrv_init() trava para sempre. Carregar o
+     * AUDSRV.IRX do disco (sample playwav) funciona:
+     * init=0, available=4700. Sem disco, tenta host:/mass:;
+     * se nada carregar, segue sem audio, sem travar. */
+    aud_mod_id = SifLoadModule("cdrom0:\\AUDSRV.IRX;1", 0, NULL);
+    if (aud_mod_id < 0) {
+        aud_mod_id = SifLoadModule("host:audsrv.irx", 0, NULL);
+    }
+    if (aud_mod_id < 0) {
+        aud_mod_id = SifLoadModule("mass:audsrv.irx", 0, NULL);
+    }
     if (aud_mod_id < 0) {
         audio_ready = 0;
         return;
@@ -1744,11 +1785,22 @@ static void minimal_variant(int width, int height, int psm,
                                      GRAPH_ALIGN_PAGE);
     graph_initialize(fb.address, width, height, psm, 0, 0);
     graph_set_bgcolor(255, 0, 255);
-    for (i = 0; i < 180; i++) {
+    {
+        qword_t *q = packet->data;
+        q = draw_setup_environment(q, 0, &fb, &zb);
+        q = draw_primitive_xyoffset(q, 0, 2048.0f - width / 2.0f,
+                                    2048.0f - height / 2.0f);
+        q = draw_finish(q);
+        dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
+                                q - packet->data, 0, 0);
+        dma_wait_fast();
+        draw_wait_finish();
+    }
+    for (i = 0; i < 60; i++) {
         qword_t *q = packet->data;
         float ox = 2048.0f - width / 2.0f;
         float oy = 2048.0f - height / 2.0f;
-        q = draw_setup_environment(q, 0, &fb, &zb);
+        q = draw_framebuffer(q, 0, &fb);
         q = draw_primitive_xyoffset(q, 0, ox, oy);
         q = draw_disable_tests(q, 0, &zb);
         q = draw_clear(q, 0, ox, oy, width, height, r, g, b);
@@ -1817,7 +1869,7 @@ static void boot_stage(const char *stage, int step)
         };
         int idx = (step >= 1 && step <= 8) ? step - 1 : 0;
         q = boot_packet->data;
-        q = draw_setup_environment(q, 0, &frame[0], &zbuffer);
+        q = draw_framebuffer(q, 0, &frame[0]);
         q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
         q = draw_disable_tests(q, 0, &zbuffer);
         q = draw_clear(q, 0, GS_OX, GS_OY, SCREEN_W, SCREEN_H,
@@ -1849,7 +1901,7 @@ static void boot_stage(const char *stage, int step)
      * diagnostico puro de clear+flip; as outras ~0,5 s cada,
      * para dar tempo de ver/fotografar a sequencia de cores. */
     {
-        int hold = (step == 1) ? 120 : 30;
+        int hold = (step == 1) ? 45 : 12;
         int i;
         for (i = 0; i < hold; i++) {
             graph_wait_vsync();
@@ -1895,10 +1947,28 @@ int main(void)
     dma_channel_initialize(DMA_CHANNEL_VIF1, NULL, 0);
     dma_channel_fast_waits(DMA_CHANNEL_VIF1);
 
+    /* Prova local no PCSX2 (2026-12-30, bisect com screenshots):
+     * inicializar o canal VIF1 e nao completar nenhuma
+     * transferencia deixa o caminho GIF sem apresentar (tela
+     * preta a 59 fps). Enviar um packet2 so com end tag e
+     * esperar destrava. O sample draw/vu1 sempre envia o
+     * microprograma logo apos o init, por isso nunca viu isso. */
+    {
+        packet2_t *kick = packet2_create(4, P2_TYPE_NORMAL,
+                                         P2_MODE_CHAIN, 1);
+        if (kick != NULL) {
+            packet2_utils_vu_add_end_tag(kick);
+            dma_channel_send_packet2(kick, DMA_CHANNEL_VIF1, 1);
+            dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+            packet2_free(kick);
+        }
+    }
+
     minimal_present_test();
     init_gs();
     boot_stage("GS OK", 1);
-    audio_init_best_effort(); /* beep 440; etapas seguintes sobem */
+    /* audio_init adiado p/ etapa AUDIO (apos 1o frame): prova
+     * local PCSX2 2026-12-30 travou aqui, na etapa 1. */
     boot_stage("TEXTURA", 2);
     audio_beep(550);
     upload_texture();
@@ -1965,6 +2035,7 @@ int main(void)
             audio_beep(990);
             try_load_chunk_file();
             boot_stage("AUDIO", 7);
+            audio_init_best_effort();
             audio_beep(1100);
             boot_stage("PRONTO", 8);
             audio_beep(1320);
@@ -2190,7 +2261,7 @@ int main(void)
          * forcado com Quadrado / VU indisponivel). */
         t0 = cpu_ticks();
         q = packet->data;
-        q = draw_setup_environment(q, 0, &frame[current], &zbuffer);
+        q = draw_framebuffer(q, 0, &frame[current]);
         q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
         q = draw_texturebuffer(q, 0, &texture, &clut);
         q = draw_disable_tests(q, 0, &zbuffer);
@@ -2257,8 +2328,7 @@ int main(void)
             } else {
                 vu_reject++;
                 q = packet->data;
-                q = draw_setup_environment(q, 0, &frame[current],
-                                           &zbuffer);
+                q = draw_framebuffer(q, 0, &frame[current]);
                 q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
                 q = draw_texturebuffer(q, 0, &texture, &clut);
                 q = draw_prim_start(q, 0, &prim_tex, &prim_color);
@@ -2290,7 +2360,7 @@ int main(void)
             int i;
 
             q = packet->data;
-            q = draw_setup_environment(q, 0, &frame[current], &zbuffer);
+            q = draw_framebuffer(q, 0, &frame[current]);
             q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
             q = draw_disable_tests(q, 0, &zbuffer);
             q = draw_prim_start(q, 0, &prim_sprite, &prim_color);

@@ -274,3 +274,33 @@ transform silencioso (confirmado/corrigido), chunk_cache pin
 overflow (confirmado/corrigido); medios refutados com
 evidencia: audio ring sem concorrencia no uso atual,
 render_queue qsort ~0,17 ms cheio (~1% do frame).
+
+## Prova local PCSX2 (2026-12-30) — tela acendeu
+
+Bisect local com screenshot (PCSX2 headless, renderer software e
+OpenGL; BIOS local do dono, nunca no repo/ISO). Controle: samples
+draw/cube, draw/teapot e draw/vu1 do PS2SDK apresentam no mesmo
+ambiente. Causas provadas da tela preta, cada uma com mínimo
+vermelho/preto:
+
+1. `draw_setup_environment` repetido por frame mata a
+   apresentação. Correção: setup uma vez no init +
+   `draw_framebuffer` por frame/pacote.
+2. Inicializar VIF1 sem completar nenhuma transferência trava o
+   caminho GIF. Correção: packet2 com end-tag + wait logo após
+   init do VIF1.
+3. Upload de textura (`draw_texture_transfer`) gera tags de DMA
+   chain; enviar com `send_normal` trava. Correção:
+   `dma_channel_send_chain` na transferência, pacote normal
+   separado p/ texturebuffer/finish.
+4. `audsrv` embutido via `SifExecModuleBuffer` nunca registra o
+   servidor RPC e `audsrv_init()` trava. Correção: carregar
+   `cdrom0:\AUDSRV.IRX;1` (a ISO leva o .irx via
+   `make_iso.py --extra`), fallback host:/mass:; sem módulo, sem
+   áudio e sem travar.
+
+Resultado: variantes A (vermelho) e B (verde), 8 etapas de boot e
+cena visível com overlay (FPS 30, AUD OK). Se no ARMSX2 ainda der
+preto com esta ISO: apagar ISO antiga dos Downloads, Fast Boot
+ligado, renderer OpenGL ou Automatic, e mandar log novo (o
+tamanho do ELF no log confirma a versão).

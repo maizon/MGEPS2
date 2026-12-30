@@ -105,16 +105,17 @@ def directory_record(extent, data_length, flags, file_id):
     return bytes(record)
 
 
-def root_directory(cnf_length, exec_length):
-    """Setor do diretorio raiz: ., .. e os dois arquivos (ordem alfabetica)."""
-    records = b"".join([
-        directory_record(SECTOR_ROOT, SECTOR, 2, b"\x00"),   # .
-        directory_record(SECTOR_ROOT, SECTOR, 2, b"\x01"),   # ..
-        directory_record(SECTOR_EXEC, exec_length, 0,
-                         EXEC_NAME.encode("ascii")),
-        directory_record(SECTOR_CNF, cnf_length, 0,
-                         CNF_NAME.encode("ascii")),
-    ])
+def root_directory(cnf_length, exec_length, extras=()):
+    """Setor do diretorio raiz: ., .., arquivos e extras (alfabetica)."""
+    entries = [(SECTOR_EXEC, exec_length, EXEC_NAME),
+               (SECTOR_CNF, cnf_length, CNF_NAME)]
+    entries += [(extent, length, name) for extent, length, name in extras]
+    entries.sort(key=lambda e: e[2])
+    records = b"".join(
+        [directory_record(SECTOR_ROOT, SECTOR, 2, b"\x00"),
+         directory_record(SECTOR_ROOT, SECTOR, 2, b"\x01")] +
+        [directory_record(extent, length, 0, name.encode("ascii"))
+         for extent, length, name in entries])
     if len(records) > SECTOR:
         raise ValueError("diretorio raiz nao cabe em um setor")
     return records.ljust(SECTOR, b"\x00")
@@ -188,8 +189,12 @@ def system_cnf(vmode):
             "VMODE = %s\r\n" % vmode).encode("ascii")
 
 
-def build_iso(elf_bytes, vmode="NTSC"):
-    """Devolve os bytes completos da ISO para o ELF dado."""
+def build_iso(elf_bytes, vmode="NTSC", extras=()):
+    """Devolve os bytes completos da ISO para o ELF dado.
+
+    extras: lista de (nome_no_disco, bytes), ex. AUDSRV.IRX;1,
+    gravados depois do executavel.
+    """
     if not elf_bytes.startswith(ELF_MAGIC):
         raise ValueError(
             "arquivo de entrada nao e um ELF (magic \\x7fELF ausente); "
@@ -199,7 +204,12 @@ def build_iso(elf_bytes, vmode="NTSC"):
 
     cnf = system_cnf(vmode)
     exec_sectors = (len(elf_bytes) + SECTOR - 1) // SECTOR
-    total_sectors = SECTOR_EXEC + exec_sectors
+    extra_entries = []
+    cursor = SECTOR_EXEC + exec_sectors
+    for name, data in extras:
+        extra_entries.append((cursor, len(data), name))
+        cursor += (len(data) + SECTOR - 1) // SECTOR
+    total_sectors = cursor
     table = path_table(big_endian=False)
 
     sectors = []
@@ -209,9 +219,13 @@ def build_iso(elf_bytes, vmode="NTSC"):
     sectors.append(table.ljust(SECTOR, b"\x00"))             # 18 path L
     sectors.append(path_table(big_endian=True)
                    .ljust(SECTOR, b"\x00"))                  # 19 path M
-    sectors.append(root_directory(len(cnf), len(elf_bytes)))  # 20 raiz
+    sectors.append(root_directory(len(cnf), len(elf_bytes),
+                                  extra_entries))  # 20 raiz
     sectors.append(cnf.ljust(SECTOR, b"\x00"))               # 21 SYSTEM.CNF
     sectors.append(elf_bytes.ljust(exec_sectors * SECTOR, b"\x00"))
+    for _name, data in extras:
+        n = (len(data) + SECTOR - 1) // SECTOR
+        sectors.append(data.ljust(n * SECTOR, b"\x00"))
     iso = b"".join(sectors)
     assert len(iso) == total_sectors * SECTOR
     return iso
@@ -226,6 +240,10 @@ def main(argv=None):
     parser.add_argument("saida", help="arquivo .iso de saida")
     parser.add_argument("--vmode", choices=["NTSC", "PAL"], default="NTSC",
                         help="VMODE gravado no SYSTEM.CNF (padrao: NTSC)")
+    parser.add_argument("--extra", action="append", default=[],
+                        metavar="NOME;1=CAMINHO",
+                        help="arquivo extra na raiz, ex.: "
+                             "--extra AUDSRV.IRX;1=build/audsrv.irx")
     args = parser.parse_args(argv)
 
     elf_path = Path(args.elf)
@@ -240,8 +258,21 @@ def main(argv=None):
         print("erro: nao consegui ler o ELF %s: %s" % (elf_path, exc),
               file=sys.stderr)
         return 2
+    extras = []
+    for spec in args.extra:
+        if "=" not in spec:
+            print("erro: --extra espera NOME;1=CAMINHO: %s" % spec,
+                  file=sys.stderr)
+            return 2
+        name, path = spec.split("=", 1)
+        try:
+            extras.append((name, Path(path).read_bytes()))
+        except OSError as exc:
+            print("erro: nao consegui ler extra %s: %s" % (path, exc),
+                  file=sys.stderr)
+            return 2
     try:
-        iso = build_iso(elf_bytes, args.vmode)
+        iso = build_iso(elf_bytes, args.vmode, extras)
     except ValueError as exc:
         print("erro: %s" % exc, file=sys.stderr)
         return 2
