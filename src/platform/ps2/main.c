@@ -111,13 +111,14 @@
 /* Origem do sistema de coordenadas do GS (centro em 2048,2048). */
 #define GS_OX (2048.0f - SCREEN_W / 2.0f)
 #define GS_OY (2048.0f - SCREEN_H / 2.0f)
-#define FOG_R 0x10
-#define FOG_G 0x18
-#define FOG_B 0x30
+/* Fog claro de horizonte, casando com o ceu gradiente. */
+#define FOG_R 140
+#define FOG_G 175
+#define FOG_B 210
 #define CHUNK_SIZE 16.0f
-#define MAX_LOADED_CHUNKS 96
-#define PACKET_QWORDS 8192
-#define BATCH_MAX_SLOTS 12000
+#define MAX_LOADED_CHUNKS 160
+#define PACKET_QWORDS 16384
+#define BATCH_MAX_SLOTS 24000
 
 static framebuffer_t frame[2];
 static zbuffer_t zbuffer;
@@ -184,8 +185,20 @@ static int frustum_cull_count = 0; /* predios cortados no frame */
 
 /* ---- Veiculo: circuito automatico ate ser dirigido 1 vez ---- */
 static mge_vehicle vehicle;
-static int vehicle_driving = 0;    /* jogador dentro */
-static int vehicle_ever_driven = 0; /* depois, fica onde parou */
+static int vehicle_driving = 1;    /* comeca ja dirigindo */
+static int vehicle_ever_driven = 1;
+static int demo_active = 1;  /* piloto automatico ate o 1o input */
+static int manual_seen = 0;
+static int demo_wp = 0;      /* waypoint atual do circuito demo */
+static float demo_stuck = 0.0f;
+static float demo_reverse = 0.0f;
+static float wheel_angle = 0.0f;
+static float last_steer = 0.0f;
+/* Caixas-obstaculo fixas (colisao + desenho da mesma fonte). */
+static const float crate_pos[5][2] = {
+    {16.0f, -16.0f}, {-16.0f, 16.0f}, {48.0f, 0.0f},
+    {0.0f, 48.0f}, {-48.0f, -32.0f}
+};
 static float vehicle_circuit_dist = 0.0f;
 
 /* ---- Fonte 5x7 propria (bitmap gerado a mao, sem asset) ---- */
@@ -331,8 +344,37 @@ static void upload_texture(void)
     unsigned int total;
     int i;
 
-    mge_texture_checker(tex_pixels, TEX_SIZE, TEX_SIZE, 8,
-                        240, 240, 240, 30, 90, 200);
+    /* Textura procedural unica (fachada/janela e piso): valores
+     * em torno do neutro 128 do modulate do GS, para a cor do
+     * vertice (predio/chao) continuar mandando no tom. Celulas
+     * de 16 px: junta escura, janela recuada, algumas acesas. */
+    {
+        int tx, ty;
+        for (ty = 0; ty < TEX_SIZE; ty++) {
+            for (tx = 0; tx < TEX_SIZE; tx++) {
+                int cx = tx / 16, cy = ty / 16;
+                int lx = tx % 16, ly = ty % 16;
+                int base = 148 + ((cx * 7 + cy * 13) % 3) * 14;
+                int r = base, g = base, b = base;
+                if (lx < 2 || ly < 2) {
+                    r = g = b = 92; /* junta / contorno da celula */
+                } else if (lx >= 5 && lx <= 11 && ly >= 4 && ly <= 12) {
+                    if ((cx + cy * 3) % 7 == 0) {
+                        r = 215; g = 180; b = 105; /* janela acesa */
+                    } else {
+                        r = 58; g = 78; b = 112; /* vidro */
+                    }
+                }
+                tex_pixels[(ty * TEX_SIZE + tx) * 4 + 0] =
+                    (unsigned char)r;
+                tex_pixels[(ty * TEX_SIZE + tx) * 4 + 1] =
+                    (unsigned char)g;
+                tex_pixels[(ty * TEX_SIZE + tx) * 4 + 2] =
+                    (unsigned char)b;
+                tex_pixels[(ty * TEX_SIZE + tx) * 4 + 3] = 255;
+            }
+        }
+    }
     clut_cfg.address = 0;
     clut_cfg.psm = 0;
     clut_cfg.storage_mode = CLUT_STORAGE_MODE1;
@@ -432,7 +474,17 @@ static void init_pad(void)
     SifLoadModule("rom0:PADMAN", 0, NULL);
     padInit(0);
     if (padPortOpen(0, 0, pad_area) != 0) {
+        int guard;
         pad_ready = 1;
+        /* Sem modo analogico os sticks leem 0 (nao 128) e a
+         * camera gira/anda sozinha: pede DualShock travado. */
+        for (guard = 0; guard < 120; guard++) {
+            if (padGetState(0, 0) == PAD_STATE_STABLE) {
+                break;
+            }
+            graph_wait_vsync();
+        }
+        padSetMainMode(0, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
     }
 }
 
@@ -509,9 +561,15 @@ static void batch_vertex(batch_t *batch, const mge_mat4 *vp,
     color_t color;
     xyz_t xyz;
     unsigned char r = v->r, g = v->g, b = v->b;
-    float dist = sqrtf(mge_vec3_distance_sq(v->pos, cam_pos));
-    float fog = mge_fog_factor(dist, 18.0f, 68.0f);
-    (void)vp;
+    float dist_sq = mge_vec3_distance_sq(v->pos, cam_pos);
+    float fog = dist_sq <= 2025.0f ? 0.0f :
+                dist_sq >= 13225.0f ? 1.0f :
+                mge_fog_factor(sqrtf(dist_sq), 45.0f, 115.0f);
+    /* STQ com correcao de perspectiva: q = 1/w do clip, s = u*q.
+     * Com q=1 fixo a textura do chao/predio deformava afim. */
+    float w = vp->m[3] * v->pos.x + vp->m[7] * v->pos.y +
+              vp->m[11] * v->pos.z + vp->m[15];
+    float q = (batch->textured && w > 0.001f) ? 1.0f / w : 1.0f;
     mge_fog_apply(&r, &g, &b, fog, FOG_R, FOG_G, FOG_B);
 
     if (batch->textured) {
@@ -519,15 +577,15 @@ static void batch_vertex(batch_t *batch, const mge_mat4 *vp,
             float f[2];
             unsigned long long dw;
         } st;
-        st.f[0] = v->u;
-        st.f[1] = v->v;
+        st.f[0] = v->u * q;
+        st.f[1] = v->v * q;
         batch->slots[batch->count++] = st.dw;
     }
     color.r = r;
     color.g = g;
     color.b = b;
     color.a = 0x80;
-    color.q = 1.0f;
+    color.q = q;
     xyz.x = (unsigned short)((GS_OX + sx) * 16.0f);
     xyz.y = (unsigned short)((GS_OY + sy) * 16.0f);
     xyz.z = (unsigned int)((1.0f - depth) * 16777215.0f);
@@ -547,6 +605,40 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
     mge_vertex in[3];
     mge_clipped_vertex out[MGE_CLIP_MAX_VERTICES];
     int i, n, need = batch->textured ? 9 : 6;
+    /* Caminho rapido: triangulo todo entre near/far projeta
+     * direto, sem o clipping generico do nucleo. */
+    {
+        float cx[3], cy[3], cz[3], cw[3];
+        int inside = 1;
+        for (i = 0; i < 3; i++) {
+            const float *m = vp->m;
+            mge_vec3 p = tri[i].pos;
+            cx[i] = m[0]*p.x + m[4]*p.y + m[8]*p.z + m[12];
+            cy[i] = m[1]*p.x + m[5]*p.y + m[9]*p.z + m[13];
+            cz[i] = m[2]*p.x + m[6]*p.y + m[10]*p.z + m[14];
+            cw[i] = m[3]*p.x + m[7]*p.y + m[11]*p.z + m[15];
+            if (!(cw[i] > 0.05f) || cz[i] < -cw[i] ||
+                cz[i] > cw[i]) {
+                inside = 0;
+            }
+        }
+        if (inside) {
+            if (batch->count + need > batch->limit) {
+                return;
+            }
+            for (i = 0; i < 3; i++) {
+                float sx = (cx[i] / cw[i] * 0.5f + 0.5f) * SCREEN_W;
+                float sy = (0.5f - cy[i] / cw[i] * 0.5f) * SCREEN_H;
+                if (sx < -4096.0f || sx > 4096.0f ||
+                    sy < -4096.0f || sy > 4096.0f) {
+                    return;
+                }
+                batch_vertex(batch, vp, cam_pos, &tri[i], sx, sy,
+                             cz[i] / cw[i] * 0.5f + 0.5f);
+            }
+            return;
+        }
+    }
     for (i = 0; i < 3; i++) {
         in[i].position = tri[i].pos;
         in[i].u = tri[i].u;
@@ -616,10 +708,10 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
     /* face: 4 cantos + fator de luz */
     static const float faces[5][13] = {
         /* topo */ {0,1,0, 1,1,0, 1,1,1, 0,1,1, 1.00f},
-        /* +z   */ {0,0,1, 1,0,1, 1,1,1, 0,1,1, 0.85f},
-        /* -z   */ {1,0,0, 0,0,0, 0,1,0, 1,1,0, 0.65f},
-        /* +x   */ {1,0,1, 1,0,0, 1,1,0, 1,1,1, 0.75f},
-        /* -x   */ {0,0,0, 0,0,1, 0,1,1, 0,1,0, 0.55f}
+        /* +z   */ {0,0,1, 1,0,1, 1,1,1, 0,1,1, 0.84f},
+        /* -z   */ {1,0,0, 0,0,0, 0,1,0, 1,1,0, 0.48f},
+        /* +x   */ {1,0,1, 1,0,0, 1,1,0, 1,1,1, 0.66f},
+        /* -x   */ {0,0,0, 0,0,1, 0,1,1, 0,1,0, 0.38f}
     };
     int f, i;
     for (f = 0; f < 5; f++) {
@@ -629,11 +721,36 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
         unsigned char fr = (unsigned char)(r * light);
         unsigned char fg = (unsigned char)(g * light);
         unsigned char fb = (unsigned char)(b * light);
+        /* UV por canto: repeticao escala com largura/altura da
+         * face para a textura ler como janelas/andares. */
+        float urep = (2.0f * half) / 3.2f;
+        float vrep = height / 5.5f;
+        if (urep < 0.7f) urep = 0.7f;
+        if (vrep < 0.7f) vrep = 0.7f;
+        if (f == 0) { /* telhado puxa para cinza */
+            fr = (unsigned char)((fr + 105) / 2);
+            fg = (unsigned char)((fg + 105) / 2);
+            fb = (unsigned char)((fb + 112) / 2);
+        }
         for (i = 0; i < 4; i++) {
-            float px = faces[f][i * 3 + 0] ? x1 : x0;
-            float py = faces[f][i * 3 + 1] ? y1 : y0;
-            float pz = faces[f][i * 3 + 2] ? z1 : z0;
-            corner[i] = ev(px, py, pz, 0.0f, 0.0f, fr, fg, fb);
+            float fx = faces[f][i * 3 + 0];
+            float fy = faces[f][i * 3 + 1];
+            float fz = faces[f][i * 3 + 2];
+            float px = fx ? x1 : x0;
+            float py = fy ? y1 : y0;
+            float pz = fz ? z1 : z0;
+            float u, v;
+            if (f == 0) {
+                u = fx * urep;
+                v = fz * urep;
+            } else if (f == 1 || f == 2) {
+                u = fx * urep;
+                v = (1.0f - fy) * vrep;
+            } else {
+                u = fz * urep;
+                v = (1.0f - fy) * vrep;
+            }
+            corner[i] = ev(px, py, pz, u, v, fr, fg, fb);
         }
         tri[0] = corner[0]; tri[1] = corner[1]; tri[2] = corner[2];
         batch_triangle(batch, vp, cam, tri);
@@ -712,15 +829,16 @@ static float hash01(int cx, int cz, int i)
     return (float)(chunk_hash(cx, cz, i) & 0xFFFFu) / 65535.0f;
 }
 
+static unsigned char loaded_set[64 * 64];
+static int loaded_index(int cx, int cz)
+{
+    if (cx < -32 || cx > 31 || cz < -32 || cz > 31) return -1;
+    return (cx + 32) * 64 + (cz + 32);
+}
 static int chunk_is_loaded(int cx, int cz)
 {
-    int i;
-    for (i = 0; i < loaded_count; i++) {
-        if (loaded_cx[i] == cx && loaded_cz[i] == cz) {
-            return 1;
-        }
-    }
-    return 0;
+    int idx = loaded_index(cx, cz);
+    return idx >= 0 && loaded_set[idx];
 }
 
 static int chunk_stream_id(int cx, int cz)
@@ -735,8 +853,8 @@ static void streaming_update(const mge_world_grid *grid, mge_vec3 cam_pos,
 {
     int ccx, ccz, dx, dz, n;
     mge_chunk_coords(grid, cam_pos.x, cam_pos.z, &ccx, &ccz);
-    for (dz = -3; dz <= 3; dz++) {
-        for (dx = -3; dx <= 3; dx++) {
+    for (dz = -4; dz <= 4; dz++) {
+        for (dx = -4; dx <= 4; dx++) {
             int cx = ccx + dx, cz = ccz + dz;
             if (!chunk_is_loaded(cx, cz)) {
                 float prio = mge_chunk_priority(grid, cx, cz, cam_pos,
@@ -761,11 +879,18 @@ static void streaming_update(const mge_world_grid *grid, mge_vec3 cam_pos,
         if (loaded_count < MAX_LOADED_CHUNKS) {
             slot = loaded_count++;
         } else {
+            int old = loaded_index(loaded_cx[loaded_ring],
+                                   loaded_cz[loaded_ring]);
+            if (old >= 0) loaded_set[old] = 0;
             slot = loaded_ring;
             loaded_ring = (loaded_ring + 1) % MAX_LOADED_CHUNKS;
         }
         loaded_cx[slot] = cx;
         loaded_cz[slot] = cz;
+        {
+            int idx = loaded_index(cx, cz);
+            if (idx >= 0) loaded_set[idx] = 1;
+        }
     }
 }
 
@@ -777,11 +902,11 @@ static int building_params(int cx, int cz, int i, int detail,
 {
     float ox = cx * CHUNK_SIZE, oz = cz * CHUNK_SIZE;
     if (detail) {
-        *bx = ox + 4.0f + (i & 1) * 8.0f +
-              (hash01(cx, cz, i) - 0.5f) * 2.0f;
-        *bz = oz + 4.0f + (i >> 1) * 8.0f +
-              (hash01(cx, cz, i + 10) - 0.5f) * 2.0f;
-        *half = 1.6f + hash01(cx, cz, i + 20) * 1.4f;
+        *bx = ox + 5.5f + (i & 1) * 5.0f +
+              (hash01(cx, cz, i) - 0.5f) * 1.2f;
+        *bz = oz + 5.5f + (i >> 1) * 5.0f +
+              (hash01(cx, cz, i + 10) - 0.5f) * 1.2f;
+        *half = 1.5f + hash01(cx, cz, i + 20) * 0.8f;
         *height = 4.0f + hash01(cx, cz, i + 30) * 10.0f;
     } else {
         *bx = ox + 8.0f;
@@ -1111,9 +1236,17 @@ static void vehicle_circuit_pose(float d, float *x, float *z,
 
 static void vehicle_init_state(void)
 {
-    float x, z, heading;
-    vehicle_circuit_pose(0.0f, &x, &z, &heading);
-    mge_vehicle_init(&vehicle, mge_vec3_make(x, 0.0f, z), heading);
+    /* Spawn na rua sul (z=-32), olhando para leste (+X).
+     * Direcao mais arcade: curva fechada p/ ruas de 6 m. */
+    mge_vehicle_config cfg = mge_vehicle_config_default();
+    cfg.max_turn_rate = 2.7f;
+    cfg.turn_speed_ref = 15.0f;
+    cfg.max_speed = 34.0f;
+    mge_vehicle_init_with_config(&vehicle, &cfg,
+        mge_vec3_make(0.0f, 0.0f, -32.0f), 1.5707963f);
+    demo_wp = 0;
+    wheel_angle = 0.0f;
+    last_steer = 0.0f;
 }
 
 /* Sem jogador e nunca dirigido: segue o circuito a 9 m/s, com a
@@ -1142,49 +1275,101 @@ static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
     mge_vec3 up = mge_vec3_make(0.0f, 1.0f, 0.0f);
     mge_vec3 base = vehicle.position;
     int sx, sz;
-    if (!box_visible(base.x, 0.7f, base.z, 2.6f, 1.0f, 2.6f)) {
+    if (!box_visible(base.x, 0.7f, base.z, 2.8f, 1.2f, 2.8f)) {
         return;
     }
-    /* Carroceria + cabine orientadas pelo heading. */
+    /* Sombra simples no chao (quad escuro orientado). */
+    {
+        mge_vec3 c[4];
+        emit_vertex tri[3];
+        int k;
+        const float combo[4][2] = {{-1.15f,-2.2f},{1.15f,-2.2f},
+                                   {1.15f,2.2f},{-1.15f,2.2f}};
+        for (k = 0; k < 4; k++) {
+            c[k] = mge_vec3_add(base,
+                mge_vec3_add(mge_vec3_scale(right, combo[k][0]),
+                             mge_vec3_scale(back, combo[k][1])));
+            c[k].y = 0.06f;
+        }
+        tri[0]=ev(c[0].x,c[0].y,c[0].z,0,0,28,30,34);
+        tri[1]=ev(c[1].x,c[1].y,c[1].z,0,0,28,30,34);
+        tri[2]=ev(c[2].x,c[2].y,c[2].z,0,0,28,30,34);
+        batch_triangle(batch, vp, cam_pos, tri);
+        tri[0]=ev(c[0].x,c[0].y,c[0].z,0,0,28,30,34);
+        tri[1]=ev(c[2].x,c[2].y,c[2].z,0,0,28,30,34);
+        tri[2]=ev(c[3].x,c[3].y,c[3].z,0,0,28,30,34);
+        batch_triangle(batch, vp, cam_pos, tri);
+    }
+    /* Carroceria, nariz, cabine de vidro, teto e aerofolio. */
     emit_oriented_box(batch, vp, cam_pos,
-                      mge_vec3_make(base.x, 0.55f, base.z),
-                      right, up, back, 0.95f, 0.35f, 2.0f,
-                      200, 60, 60);
+                      mge_vec3_make(base.x, 0.52f, base.z),
+                      right, up, back, 0.95f, 0.34f, 2.0f,
+                      214, 52, 44);
     emit_oriented_box(batch, vp, cam_pos,
-                      mge_vec3_add(mge_vec3_make(base.x, 1.15f, base.z),
-                                    mge_vec3_scale(back, 0.2f)),
-                      right, up, back, 0.80f, 0.32f, 1.0f,
-                      40, 50, 70);
-    /* Rodas nos quatro cantos. */
+        mge_vec3_add(mge_vec3_make(base.x, 0.42f, base.z),
+                     mge_vec3_scale(fwd, 1.85f)),
+        right, up, back, 0.88f, 0.24f, 0.45f, 190, 42, 36);
+    emit_oriented_box(batch, vp, cam_pos,
+        mge_vec3_add(mge_vec3_make(base.x, 1.08f, base.z),
+                     mge_vec3_scale(back, 0.25f)),
+        right, up, back, 0.80f, 0.34f, 0.95f, 36, 52, 78);
+    emit_oriented_box(batch, vp, cam_pos,
+        mge_vec3_add(mge_vec3_make(base.x, 1.44f, base.z),
+                     mge_vec3_scale(back, 0.25f)),
+        right, up, back, 0.84f, 0.07f, 1.0f, 214, 52, 44);
+    emit_oriented_box(batch, vp, cam_pos,
+        mge_vec3_add(mge_vec3_make(base.x, 1.02f, base.z),
+                     mge_vec3_scale(back, 1.95f)),
+        right, up, back, 0.95f, 0.06f, 0.30f, 40, 40, 48);
+    /* Rodas: giram com a velocidade; dianteiras viram c/ esterco. */
     for (sz = -1; sz <= 1; sz += 2) {
         for (sx = -1; sx <= 1; sx += 2) {
             mge_vec3 wheel = base;
+            mge_vec3 wright = right, wfwd = fwd, wback, wup;
+            float ca, sa;
             wheel = mge_vec3_add(wheel,
                                  mge_vec3_scale(right, sx * 0.95f));
             wheel = mge_vec3_add(wheel,
                                  mge_vec3_scale(fwd, sz * 1.35f));
-            wheel.y = 0.35f;
+            wheel.y = 0.36f;
+            if (sz > 0) { /* dianteiras */
+                float a = last_steer * 0.45f;
+                float c = cosf(a), sn = sinf(a);
+                wright = mge_vec3_add(mge_vec3_scale(right, c),
+                                      mge_vec3_scale(back, sn));
+                wfwd = mge_vec3_add(mge_vec3_scale(fwd, c),
+                                    mge_vec3_scale(right, sn));
+            }
+            wback = mge_vec3_scale(wfwd, -1.0f);
+            ca = cosf(wheel_angle); sa = sinf(wheel_angle);
+            wup = mge_vec3_add(mge_vec3_scale(up, ca),
+                               mge_vec3_scale(wfwd, sa));
             emit_oriented_box(batch, vp, cam_pos, wheel,
-                              right, up, back, 0.18f, 0.35f, 0.35f,
-                              25, 25, 30);
+                              wright, wup, wback,
+                              0.20f, 0.36f, 0.36f, 22, 22, 26);
+            emit_oriented_box(batch, vp, cam_pos,
+                mge_vec3_add(wheel,
+                             mge_vec3_scale(wright, sx * 0.21f)),
+                wright, wup, wback, 0.03f, 0.18f, 0.18f,
+                200, 205, 215);
         }
     }
-    /* Farois na frente, lanternas atras. */
+    /* Farois e lanternas. */
     for (sx = -1; sx <= 1; sx += 2) {
         mge_vec3 lamp = mge_vec3_add(
             mge_vec3_add(base, mge_vec3_scale(right, sx * 0.6f)),
-            mge_vec3_scale(fwd, 2.02f));
-        lamp.y = 0.65f;
+            mge_vec3_scale(fwd, 2.28f));
+        lamp.y = 0.58f;
         emit_oriented_box(batch, vp, cam_pos, lamp,
                           right, up, back, 0.22f, 0.12f, 0.05f,
                           255, 240, 170);
         lamp = mge_vec3_add(
             mge_vec3_add(base, mge_vec3_scale(right, sx * 0.6f)),
             mge_vec3_scale(back, 2.02f));
-        lamp.y = 0.65f;
+        lamp.y = 0.62f;
         emit_oriented_box(batch, vp, cam_pos, lamp,
                           right, up, back, 0.22f, 0.12f, 0.05f,
-                          220, 40, 40);
+                          255, 40, 40);
     }
 }
 
@@ -1271,46 +1456,84 @@ static void emit_character(batch_t *batch, const mge_mat4 *vp,
     }
 }
 
+static void emit_quad(batch_t *batch, const mge_mat4 *vp,
+                      mge_vec3 cam, float x0, float z0, float x1,
+                      float z1, float y, unsigned char r,
+                      unsigned char g, unsigned char b)
+{
+    emit_vertex tri[3];
+    float urep = (x1 - x0) / 4.0f, vrep = (z1 - z0) / 4.0f;
+    tri[0] = ev(x0, y, z0, 0, 0, r, g, b);
+    tri[1] = ev(x1, y, z0, urep, 0, r, g, b);
+    tri[2] = ev(x1, y, z1, urep, vrep, r, g, b);
+    batch_triangle(batch, vp, cam, tri);
+    tri[0] = ev(x0, y, z0, 0, 0, r, g, b);
+    tri[1] = ev(x1, y, z1, urep, vrep, r, g, b);
+    tri[2] = ev(x0, y, z1, 0, vrep, r, g, b);
+    batch_triangle(batch, vp, cam, tri);
+}
+
 static void emit_world(batch_t *batch, const mge_mat4 *vp,
                        const mge_world_grid *grid, mge_vec3 cam_pos)
 {
-    static const unsigned char palette[5][3] = {
-        {150, 120, 90}, {110, 130, 160}, {170, 100, 80},
-        {120, 160, 120}, {160, 150, 110}
+    static const unsigned char palette[6][3] = {
+        {196, 150, 104}, {128, 156, 196}, {206, 122, 92},
+        {140, 186, 138}, {198, 180, 122}, {176, 140, 196}
     };
     int ccx, ccz, dx, dz;
     mge_chunk_coords(grid, cam_pos.x, cam_pos.z, &ccx, &ccz);
-    for (dz = -3; dz <= 3; dz++) {
-        for (dx = -3; dx <= 3; dx++) {
+    for (dz = -4; dz <= 4; dz++) {
+        for (dx = -4; dx <= 4; dx++) {
             int cx = ccx + dx, cz = ccz + dz;
             float ox = cx * CHUNK_SIZE, oz = cz * CHUNK_SIZE;
             int loaded = chunk_is_loaded(cx, cz);
             mge_lod lod = mge_chunk_lod(grid, cx, cz, cam_pos);
             unsigned char gr, gg, gb;
-            emit_vertex tri[3];
             int i, buildings;
 
             if (lod == MGE_LOD_HIDDEN) {
                 continue;
             }
-            if (!loaded) {
-                gr = 30; gg = 34; gb = 52; /* ainda "carregando" */
-            } else if ((cx + cz) & 1) {
-                gr = 44; gg = 60; gb = 44;
-            } else {
-                gr = 38; gg = 52; gb = 38;
+            if (!box_visible(ox + 8.0f, 7.0f, oz + 8.0f,
+                             11.5f, 8.0f, 11.5f)) {
+                continue; /* chunk inteiro fora do frustum */
             }
-            tri[0] = ev(ox, 0, oz, 0, 0, gr, gg, gb);
-            tri[1] = ev(ox + CHUNK_SIZE, 0, oz, 0, 0, gr, gg, gb);
-            tri[2] = ev(ox + CHUNK_SIZE, 0, oz + CHUNK_SIZE, 0, 0,
-                        gr, gg, gb);
-            batch_triangle(batch, vp, cam_pos, tri);
-            tri[0] = ev(ox, 0, oz, 0, 0, gr, gg, gb);
-            tri[1] = ev(ox + CHUNK_SIZE, 0, oz + CHUNK_SIZE, 0, 0,
-                        gr, gg, gb);
-            tri[2] = ev(ox, 0, oz + CHUNK_SIZE, 0, 0, gr, gg, gb);
-            batch_triangle(batch, vp, cam_pos, tri);
-
+            if (box_visible(ox + 8.0f, 1.0f, oz + 8.0f,
+                            11.5f, 2.0f, 11.5f)) {
+                int d;
+                if (cx == 0 && cz == 0) {
+                    gr = 168; gg = 162; gb = 150; /* praca */
+                } else if ((cx + cz) & 1) {
+                    gr = 62; gg = 148; gb = 66; /* grama viva */
+                } else {
+                    gr = 52; gg = 128; gb = 58;
+                }
+                if (!loaded) {
+                    gr = (unsigned char)((gr + 120) / 2);
+                    gg = (unsigned char)((gg + 140) / 2);
+                    gb = (unsigned char)((gb + 130) / 2);
+                }
+                emit_quad(batch, vp, cam_pos, ox, oz,
+                          ox + CHUNK_SIZE, oz + CHUNK_SIZE, 0.0f,
+                          gr, gg, gb);
+                /* Ruas de 6 m centradas nas bordas do chunk. */
+                emit_quad(batch, vp, cam_pos, ox - 3.0f, oz,
+                          ox + 3.0f, oz + CHUNK_SIZE, 0.02f,
+                          56, 60, 70);
+                emit_quad(batch, vp, cam_pos, ox, oz - 3.0f,
+                          ox + CHUNK_SIZE, oz + 3.0f, 0.02f,
+                          56, 60, 70);
+                /* Faixas centrais tracejadas. */
+                for (d = 0; d < 4; d++) {
+                    float a = d * 4.0f + 0.7f;
+                    emit_quad(batch, vp, cam_pos, ox - 0.18f,
+                              oz + a, ox + 0.18f, oz + a + 1.6f,
+                              0.045f, 235, 220, 150);
+                    emit_quad(batch, vp, cam_pos, ox + a,
+                              oz - 0.18f, ox + a + 1.6f,
+                              oz + 0.18f, 0.045f, 235, 220, 150);
+                }
+            }
             if (!loaded) {
                 continue;
             }
@@ -1318,7 +1541,7 @@ static void emit_world(batch_t *batch, const mge_mat4 *vp,
             for (i = 0; i < buildings; i++) {
                 float bx, bz, half, height;
                 const unsigned char *col =
-                    palette[chunk_hash(cx, cz, i + 40) % 5];
+                    palette[chunk_hash(cx, cz, i + 40) % 6];
                 if (!building_params(cx, cz, i, buildings == 4,
                                      &bx, &bz, &half, &height)) {
                     continue; /* praca livre para o cubo */
@@ -1333,6 +1556,45 @@ static void emit_world(batch_t *batch, const mge_mat4 *vp,
                          col[0], col[1], col[2]);
             }
         }
+    }
+}
+
+/* Caixas-obstaculo e barreiras do limite do mundo (flat). */
+static void emit_obstacles(batch_t *batch, const mge_mat4 *vp,
+                           mge_vec3 cam_pos)
+{
+    int i;
+    for (i = 0; i < 5; i++) {
+        float x = crate_pos[i][0], z = crate_pos[i][1];
+        if (box_visible(x, 1.1f, z, 1.6f, 1.2f, 1.6f)) {
+            emit_box(batch, vp, cam_pos, x, 0.0f, z, 1.1f, 2.2f,
+                     190, 140, 80);
+        }
+    }
+    for (i = -7; i < 7; i++) {
+        float c = i * 8.0f + 4.0f;
+        unsigned char r = (i & 1) ? 230 : 210;
+        unsigned char g = (i & 1) ? 230 : 50;
+        unsigned char b = (i & 1) ? 230 : 50;
+        mge_vec3 up = mge_vec3_make(0, 1, 0);
+        mge_vec3 ax = mge_vec3_make(1, 0, 0);
+        mge_vec3 az = mge_vec3_make(0, 0, 1);
+        if (box_visible(c, 0.5f, -56.0f, 4.2f, 0.7f, 0.6f))
+            emit_oriented_box(batch, vp, cam_pos,
+                mge_vec3_make(c, 0.5f, -56.0f), ax, up, az,
+                4.0f, 0.5f, 0.4f, r, g, b);
+        if (box_visible(c, 0.5f, 56.0f, 4.2f, 0.7f, 0.6f))
+            emit_oriented_box(batch, vp, cam_pos,
+                mge_vec3_make(c, 0.5f, 56.0f), ax, up, az,
+                4.0f, 0.5f, 0.4f, r, g, b);
+        if (box_visible(-56.0f, 0.5f, c, 0.6f, 0.7f, 4.2f))
+            emit_oriented_box(batch, vp, cam_pos,
+                mge_vec3_make(-56.0f, 0.5f, c), az, up, ax,
+                4.0f, 0.5f, 0.4f, r, g, b);
+        if (box_visible(56.0f, 0.5f, c, 0.6f, 0.7f, 4.2f))
+            emit_oriented_box(batch, vp, cam_pos,
+                mge_vec3_make(56.0f, 0.5f, c), az, up, ax,
+                4.0f, 0.5f, 0.4f, r, g, b);
     }
 }
 
@@ -1437,7 +1699,7 @@ static int vu1_draw_cube(const mge_mesh *cube, const mge_mat4 *mvp,
             return 0;
         }
         dist = sqrtf(mge_vec3_distance_sq(world, cam_pos));
-        fog = mge_fog_factor(dist, 18.0f, 68.0f);
+        fog = mge_fog_factor(dist, 45.0f, 115.0f);
         mge_fog_apply(&r, &g, &b, fog, FOG_R, FOG_G, FOG_B);
 
         stq->f[0] = v.u / w;
@@ -1467,6 +1729,12 @@ static int vu1_draw_cube(const mge_mesh *cube, const mge_mat4 *mvp,
     packet2_reset(vu_packet, 0);
     packet2_chain_open_cnt(vu_packet, 0, 0, 0);
     packet2_vif_flush(vu_packet, 0);
+    /* NOP de alinhamento: com tte=1 a tag avanca 8 bytes e o
+     * FLUSH 4; sem o NOP o close_tag cai no assert de
+     * alinhamento de 16 do packet2_chain.h e o programa aborta
+     * para o browser no 1o frame do cubo pelo VU1 (prova:
+     * log PCSX2 fixed8 2026-12-30 + ARMSX2 do Maicon). */
+    packet2_vif_nop(vu_packet, 0);
     packet2_chain_close_tag(vu_packet);
     packet2_utils_vu_add_end_tag(vu_packet);
     dma_channel_send_packet2(vu_packet, DMA_CHANNEL_VIF1, 1);
@@ -1554,7 +1822,7 @@ static void try_load_chunk_file(void)
  * available() >= 35280 nunca abria e nenhum byte era enfileirado.
  * Agora: chunks de 2048 por polling (wait_audio nao tem timeout),
  * retornos registrados e beep curto distinto por etapa do boot. */
-static int aud_libsd = 0, aud_mod_id = 0, aud_mod_res = 0;
+static int aud_libsd = 0, aud_mod_id = 0;
 static int aud_init_ret = 0, aud_fmt_ret = 0, aud_vol_ret = 0;
 static int aud_last_avail = -1, aud_last_err = 0, aud_sent_total = 0;
 static int beep_bytes = 0, beep_offset = 0, beep_pending_hz = 0;
@@ -1693,6 +1961,34 @@ static void sprite_rect(sprite_batch *batch, float x, float y,
     c.x = (unsigned short)((GS_OX + x + w) * 16.0f);
     c.y = (unsigned short)((GS_OY + y + h) * 16.0f);
     c.z = 0xFFFFFF;
+    batch->slots[batch->count++] = color.rgbaq;
+    batch->slots[batch->count++] = a.xyz;
+    batch->slots[batch->count++] = color.rgbaq;
+    batch->slots[batch->count++] = c.xyz;
+}
+
+/* Faixa de ceu: sprite com z=0 (fundo absoluto) para o mundo
+ * desenhado depois passar no teste de profundidade. */
+static void sky_band(sprite_batch *batch, float y, float h,
+                     unsigned char r, unsigned char g,
+                     unsigned char b)
+{
+    color_t color;
+    xyz_t a, c;
+    if (batch->count + 4 > batch->limit) {
+        return;
+    }
+    color.r = r;
+    color.g = g;
+    color.b = b;
+    color.a = 0x80;
+    color.q = 1.0f;
+    a.x = (unsigned short)(GS_OX * 16.0f);
+    a.y = (unsigned short)((GS_OY + y) * 16.0f);
+    a.z = 0;
+    c.x = (unsigned short)((GS_OX + SCREEN_W) * 16.0f);
+    c.y = (unsigned short)((GS_OY + y + h) * 16.0f);
+    c.z = 0;
     batch->slots[batch->count++] = color.rgbaq;
     batch->slots[batch->count++] = a.xyz;
     batch->slots[batch->count++] = color.rgbaq;
@@ -1923,8 +2219,8 @@ int main(void)
     color_t prim_color;
     mge_world_grid grid;
     mge_hud_layout hud;
-    mge_vec3 cam_pos = mge_vec3_make(0.0f, 3.0f, 14.0f);
-    float yaw = 0.0f, pitch = -0.08f;
+    mge_vec3 cam_pos = mge_vec3_make(-11.0f, 5.2f, -32.0f);
+    float yaw = 1.5707963f, pitch = -0.22f;
     float angle_y = 0.0f, angle_x = 0.4f, speed = 0.02f;
     int current = 0;
     int overlay_on = 1;
@@ -1933,8 +2229,9 @@ int main(void)
     int fps_frames = 0;
     float fps = 0.0f, work_ms = 0.0f, elapsed = 0.0f;
     float drive_throttle = 0.0f, drive_steer = 0.0f;
+    int drive_handbrake = 0;
     float drive_acc = 0.0f;      /* acumulador do passo fixo */
-    float chase_height = 4.5f;   /* altura da camera chase */
+    float chase_height = 5.2f;   /* altura da camera chase */
     float look_offset = 0.0f;    /* desvio do olhar dirigindo */
     long frame_count = 0;
     int deferred_done = 0; /* chunk+audio apos o 1o frame */
@@ -1991,15 +2288,15 @@ int main(void)
     mge_hud_layout_compute(SCREEN_W, SCREEN_H, &hud);
 
     grid.chunk_size = CHUNK_SIZE;
-    grid.detail_radius = 36.0f;
-    grid.simple_radius = 72.0f;
+    grid.detail_radius = 32.0f;
+    grid.simple_radius = 64.0f;
 
     prim_tex.type = PRIM_TRIANGLE;
     prim_tex.shading = PRIM_SHADE_GOURAUD;
     prim_tex.mapping = DRAW_ENABLE;
     prim_tex.fogging = DRAW_DISABLE;
     prim_tex.blending = DRAW_DISABLE;
-    prim_tex.antialiasing = DRAW_ENABLE;
+    prim_tex.antialiasing = DRAW_DISABLE;
     prim_tex.mapping_type = PRIM_MAP_ST;
     prim_tex.colorfix = PRIM_UNFIXED;
 
@@ -2067,6 +2364,7 @@ int main(void)
         velocity = mge_vec3_make(0.0f, 0.0f, 0.0f);
         drive_throttle = 0.0f;
         drive_steer = 0.0f;
+        drive_handbrake = 0;
         if (pad_ready && padGetState(0, 0) == PAD_STATE_STABLE) {
             struct padButtonStatus buttons;
             if (padRead(0, 0, &buttons) != 0) {
@@ -2078,6 +2376,9 @@ int main(void)
                 float ly = ((float)buttons.ljoy_v - 128.0f) / 128.0f;
                 float rx = ((float)buttons.rjoy_h - 128.0f) / 128.0f;
                 float ry = ((float)buttons.rjoy_v - 128.0f) / 128.0f;
+                if (buttons.mode != 0x73 && buttons.mode != 0x79) {
+                    lx = ly = rx = ry = 0.0f; /* digital: stick = 0 */
+                }
                 if (lx > -0.2f && lx < 0.2f) lx = 0.0f;
                 if (ly > -0.2f && ly < 0.2f) ly = 0.0f;
                 if (rx > -0.2f && rx < 0.2f) rx = 0.0f;
@@ -2089,6 +2390,16 @@ int main(void)
                      * L1/R1 ajustam a altura da camera chase. */
                     drive_throttle = -ly;
                     drive_steer = lx;
+                    if (pressed & PAD_UP) drive_throttle = 1.0f;
+                    if (pressed & PAD_DOWN) drive_throttle = -1.0f;
+                    if (pressed & PAD_LEFT) drive_steer = -1.0f;
+                    if (pressed & PAD_RIGHT) drive_steer = 1.0f;
+                    if (pressed & PAD_CROSS) drive_handbrake = 1;
+                    if (drive_throttle != 0.0f ||
+                        drive_steer != 0.0f || drive_handbrake) {
+                        demo_active = 0; /* 1o input: manual p/ sempre */
+                        manual_seen = 1;
+                    }
                     look_offset += rx * 1.8f * dt;
                     if (look_offset > 2.5f) look_offset = 2.5f;
                     if (look_offset < -2.5f) look_offset = -2.5f;
@@ -2122,6 +2433,7 @@ int main(void)
                          * onde parou (sem voltar ao circuito). */
                         mge_vec3 vright = mge_vehicle_right(&vehicle);
                         vehicle_driving = 0;
+                        demo_active = 0;
                         drive_throttle = 0.0f;
                         drive_steer = 0.0f;
                         vehicle.velocity =
@@ -2138,12 +2450,12 @@ int main(void)
                         vehicle_driving = 1;
                         vehicle_ever_driven = 1;
                         look_offset = 0.0f;
-                        pitch = -0.18f;
+                        pitch = -0.22f;
                     } else {
                         speed = (speed == 0.0f) ? 0.02f : 0.0f;
                     }
                 }
-                if (edge & PAD_CROSS) {
+                if ((edge & PAD_CROSS) && !vehicle_driving) {
                     save_to_memory_card(angle_y);
                 }
                 if (edge & PAD_CIRCLE) {
@@ -2152,10 +2464,14 @@ int main(void)
                 if (edge & PAD_SQUARE) {
                     vu_enabled = !vu_enabled;
                 }
-                if ((edge & PAD_START) && !vehicle_driving) {
-                    cam_pos = mge_vec3_make(0.0f, 3.0f, 14.0f);
-                    yaw = 0.0f;
-                    pitch = -0.08f;
+                if (edge & PAD_START) {
+                    vehicle_init_state();
+                    vehicle_driving = 1;
+                    vehicle_ever_driven = 1;
+                    demo_active = !manual_seen;
+                    cam_pos = mge_vec3_make(-11.0f, 5.2f, -32.0f);
+                    yaw = 1.5707963f;
+                    pitch = -0.22f;
                 }
                 if (edge & PAD_SELECT) {
                     overlay_on = !overlay_on;
@@ -2171,10 +2487,53 @@ int main(void)
             mge_vec3 push, fwd, desired;
             float k;
             int guard = 0;
+            if (demo_active) {
+                static const float wp[4][2] = {
+                    {32.0f,-32.0f},{32.0f,32.0f},
+                    {-32.0f,32.0f},{-32.0f,-32.0f}
+                };
+                float dx = wp[demo_wp][0] - vehicle.position.x;
+                float dz = wp[demo_wp][1] - vehicle.position.z;
+                float dist = sqrtf(dx * dx + dz * dz);
+                float want, err, spd, target;
+                if (dist < 5.0f) {
+                    demo_wp = (demo_wp + 1) & 3;
+                    dx = wp[demo_wp][0] - vehicle.position.x;
+                    dz = wp[demo_wp][1] - vehicle.position.z;
+                }
+                want = atan2f(dx, -dz);
+                err = want - vehicle.heading;
+                while (err > 3.14159265f) err -= 6.2831853f;
+                while (err < -3.14159265f) err += 6.2831853f;
+                drive_steer = err * 1.5f;
+                if (drive_steer > 1.0f) drive_steer = 1.0f;
+                if (drive_steer < -1.0f) drive_steer = -1.0f;
+                spd = mge_vehicle_forward_speed(&vehicle);
+                target = (err > 0.35f || err < -0.35f) ? 5.5f : 11.0f;
+                if (dist < 20.0f && target > 6.5f) target = 6.5f;
+                drive_throttle = (spd < target) ? 0.85f : -0.45f;
+                /* Preso na parede: re com esterco contrario. */
+                if (demo_reverse > 0.0f) {
+                    demo_reverse -= dt;
+                    drive_throttle = -0.8f;
+                    drive_steer = -drive_steer;
+                } else if (spd < 0.6f && spd > -0.6f) {
+                    demo_stuck += dt;
+                    if (demo_stuck > 1.2f) {
+                        demo_reverse = 1.0f;
+                        demo_stuck = 0.0f;
+                    }
+                } else {
+                    demo_stuck = 0.0f;
+                }
+            }
+            last_steer = drive_steer;
+            wheel_angle += mge_vehicle_forward_speed(&vehicle) *
+                           dt / 0.36f;
             vin.throttle = drive_throttle;
             vin.brake = 0.0f;
             vin.steer = drive_steer;
-            vin.handbrake = 0;
+            vin.handbrake = drive_handbrake;
             drive_acc += dt;
             while (drive_acc >= MGE_VEHICLE_FIXED_DT && guard < 4) {
                 mge_vehicle_step(&vehicle, vin, MGE_VEHICLE_FIXED_DT);
@@ -2184,13 +2543,60 @@ int main(void)
             if (guard == 4) {
                 drive_acc = 0.0f;
             }
-            if (vehicle.position.x > 190.0f) vehicle.position.x = 190.0f;
-            if (vehicle.position.x < -190.0f) vehicle.position.x = -190.0f;
-            if (vehicle.position.z > 190.0f) vehicle.position.z = 190.0f;
-            if (vehicle.position.z < -190.0f) vehicle.position.z = -190.0f;
+            if (vehicle.position.x > 54.0f) {
+                vehicle.position.x = 54.0f;
+                if (vehicle.velocity.x > 0) vehicle.velocity.x = 0;
+            }
+            if (vehicle.position.x < -54.0f) {
+                vehicle.position.x = -54.0f;
+                if (vehicle.velocity.x < 0) vehicle.velocity.x = 0;
+            }
+            if (vehicle.position.z > 54.0f) {
+                vehicle.position.z = 54.0f;
+                if (vehicle.velocity.z > 0) vehicle.velocity.z = 0;
+            }
+            if (vehicle.position.z < -54.0f) {
+                vehicle.position.z = -54.0f;
+                if (vehicle.velocity.z < 0) vehicle.velocity.z = 0;
+            }
+            {
+                int ci;
+                for (ci = 0; ci < 5; ci++) {
+                    mge_aabb solid, moving;
+                    int hit = 0;
+                    mge_vec3 push;
+                    solid.min = mge_vec3_make(crate_pos[ci][0] - 1.1f,
+                                              0, crate_pos[ci][1] - 1.1f);
+                    solid.max = mge_vec3_make(crate_pos[ci][0] + 1.1f,
+                                              2.2f, crate_pos[ci][1] + 1.1f);
+                    moving.min = mge_vec3_make(
+                        vehicle.position.x - 1.15f, 0,
+                        vehicle.position.z - 1.15f);
+                    moving.max = mge_vec3_make(
+                        vehicle.position.x + 1.15f, 1.8f,
+                        vehicle.position.z + 1.15f);
+                    push = mge_aabb_resolve_xz(moving, &solid, &hit);
+                    if (hit) {
+                        float plen = sqrtf(push.x * push.x +
+                                           push.z * push.z);
+                        vehicle.position.x += push.x;
+                        vehicle.position.z += push.z;
+                        if (plen > 0.001f) {
+                            float nx = push.x / plen;
+                            float nz = push.z / plen;
+                            float vn = vehicle.velocity.x * nx +
+                                       vehicle.velocity.z * nz;
+                            if (vn < 0.0f) {
+                                vehicle.velocity.x -= nx * vn;
+                                vehicle.velocity.z -= nz * vn;
+                            }
+                        }
+                    }
+                }
+            }
             /* Predios: mesma fonte deterministica, sem atravessar;
              * a componente da velocidade contra a parede morre. */
-            if (collide_xz(&grid, &vehicle.position, 1.25f, 0, &push)) {
+            if (collide_xz(&grid, &vehicle.position, 1.15f, 0, &push)) {
                 float plen = sqrtf(push.x * push.x + push.z * push.z);
                 if (plen > 0.001f) {
                     float nx = push.x / plen, nz = push.z / plen;
@@ -2205,13 +2611,14 @@ int main(void)
             /* Camera chase suave atras do veiculo. */
             fwd = mge_vehicle_forward(&vehicle);
             desired = mge_vec3_make(
-                vehicle.position.x - fwd.x * 9.5f, chase_height,
-                vehicle.position.z - fwd.z * 9.5f);
+                vehicle.position.x - fwd.x * 11.0f, chase_height,
+                vehicle.position.z - fwd.z * 11.0f);
             k = dt * 4.0f;
             if (k > 1.0f) k = 1.0f;
             cam_pos = mge_vec3_add(
                 cam_pos,
                 mge_vec3_scale(mge_vec3_sub(desired, cam_pos), k));
+            collide_camera(&grid, &cam_pos); /* nao entra no predio */
             yaw = vehicle.heading + look_offset;
             look_offset *= 1.0f - (dt * 0.8f > 1.0f ? 1.0f : dt * 0.8f);
             velocity = vehicle.velocity;
@@ -2220,7 +2627,7 @@ int main(void)
             cam_pos = mge_vec3_add(cam_pos,
                                    mge_vec3_scale(velocity, dt));
             if (cam_pos.y < 1.0f) cam_pos.y = 1.0f;
-            if (cam_pos.y > 30.0f) cam_pos.y = 30.0f;
+            if (cam_pos.y > 60.0f) cam_pos.y = 60.0f;
             if (cam_pos.x > 200.0f) cam_pos.x = 200.0f;
             if (cam_pos.x < -200.0f) cam_pos.x = -200.0f;
             if (cam_pos.z > 200.0f) cam_pos.z = 200.0f;
@@ -2268,17 +2675,66 @@ int main(void)
         /* Clear bem visivel (azul medio) enquanto a apresentacao
          * nao esta provada no alvo: se a cena falhar, o fundo
          * azul separa "apresenta mas nao desenha" de tela preta. */
+        /* Clear na cor do horizonte (fog); ceu gradiente por cima. */
         q = draw_clear(q, 0, GS_OX, GS_OY, SCREEN_W, SCREEN_H,
-                       32, 80, 160);
+                       FOG_R, FOG_G, FOG_B);
         q = draw_enable_tests(q, 0, &zbuffer);
+        {
+            texwrap_t wrap;
+            lod_t lod;
+            wrap.horizontal = WRAP_REPEAT;
+            wrap.vertical = WRAP_REPEAT;
+            wrap.minu = wrap.maxu = wrap.minv = wrap.maxv = 0;
+            q = draw_texture_wrapping(q, 0, &wrap);
+            lod.calculation = LOD_FORMULAIC;
+            lod.max_level = 0;
+            lod.mag_filter = LOD_MAG_NEAREST;
+            lod.min_filter = LOD_MIN_NEAREST;
+            lod.mipmap_select = LOD_MIPMAP_REGISTER;
+            lod.l = 0;
+            lod.k = 0.0f;
+            q = draw_texture_sampling(q, 0, &lod);
+        }
+        /* Ceu: faixas 2D do azul forte ao horizonte claro. */
+        q = draw_prim_start(q, 0, &prim_sprite, &prim_color);
+        {
+            sprite_batch sky;
+            int band;
+            sky.slots = (unsigned long long *)q;
+            sky.count = 0;
+            sky.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 256;
+            for (band = 0; band < 16; band++) {
+                float t = (float)band / 15.0f;
+                float e = t * t * (3.0f - 2.0f * t);
+                sky_band(&sky, band * (SCREEN_H / 16.0f),
+                         SCREEN_H / 16.0f + 1.0f,
+                         (unsigned char)(38 + (FOG_R - 38) * e),
+                         (unsigned char)(96 + (FOG_G - 96) * e),
+                         (unsigned char)(196 + (FOG_B - 196) * e));
+            }
+            q += (sky.count + 1) / 2;
+        }
+        q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
 
+        /* Mundo texturizado (chao + predios com UV). */
+        q = draw_prim_start(q, 0, &prim_tex, &prim_color);
+        batch.slots = (unsigned long long *)q;
+        batch.count = 0;
+        batch.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 4096;
+        if (batch.limit > BATCH_MAX_SLOTS) batch.limit = BATCH_MAX_SLOTS;
+        batch.textured = 1;
+        emit_world(&batch, &vp, &grid, cam_pos);
+        q += (batch.count + 1) / 2;
+        q = draw_prim_end(q, 3, DRAW_STQ2_REGLIST);
+
+        /* Atores flat (pedestres/veiculo/personagem). */
         q = draw_prim_start(q, 0, &prim_flat, &prim_color);
         batch.slots = (unsigned long long *)q;
         batch.count = 0;
-        batch.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 256;
-        if (batch.limit > 9000) batch.limit = 9000; /* reserva p/ texturizado */
+        batch.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 1024;
+        if (batch.limit > BATCH_MAX_SLOTS) batch.limit = BATCH_MAX_SLOTS;
         batch.textured = 0;
-        emit_world(&batch, &vp, &grid, cam_pos);
+        emit_obstacles(&batch, &vp, cam_pos);
         emit_pedestrians(&batch, &vp, cam_pos);
         emit_vehicle(&batch, &vp, cam_pos);
         emit_character(&batch, &vp, cam_pos, elapsed);
@@ -2311,6 +2767,8 @@ int main(void)
         q = draw_prim_end(q, 3, DRAW_STQ2_REGLIST);
         q = draw_finish(q);
 
+        mge_profiler_record(&profiler, "emit",
+                            ticks_to_ms(cpu_ticks() - t0));
         dma_wait_fast();
         dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
                                 q - packet->data, 0, 0);
@@ -2390,9 +2848,11 @@ int main(void)
                      vu_frames, cpu_frames, vu_reject,
                      tex_4bpp ? "4BPP" : "RGBA");
             draw_text(&sprites, 12, 74, 2, 255, 255, 160, line);
-            snprintf(line, sizeof(line), "L%d M%d R%d I%d F%d V%d",
-                     aud_libsd, aud_mod_id, aud_mod_res,
-                     aud_init_ret, aud_fmt_ret, aud_vol_ret);
+            snprintf(line, sizeof(line), "E%.1f W%.1f V%.1f O%.1f",
+                     profiler.sections[0].average_ms,
+                     profiler.sections[1].average_ms,
+                     profiler.sections[2].average_ms,
+                     profiler.sections[3].average_ms);
             draw_text(&sprites, 12, 90, 2, 255, 180, 180, line);
             snprintf(line, sizeof(line), "AV%d S%d E%d",
                      aud_last_avail, aud_sent_total, aud_last_err);
@@ -2443,6 +2903,18 @@ int main(void)
             }
             sprite_rect(&sprites, radar_cx - 2, radar_cy - 2, 4, 4,
                         255, 255, 255);
+            /* Instrucoes + velocimetro do mini-game. */
+            sprite_rect(&sprites, 6, 146, 452, 22, 8, 10, 18);
+            draw_text(&sprites, 12, 150, 2, 255, 240, 170,
+                      demo_active ?
+                      "DEMO: MEXA ANALOGICO P/ DIRIGIR" :
+                      "ANALOGICO/SETAS DIRIGE X FREIO START RESET");
+            sprite_rect(&sprites, 452, 352, 182, 82, 8, 10, 18);
+            snprintf(line, sizeof(line), "%d",
+                     (int)(mge_vehicle_speed(&vehicle) * 3.6f + 0.5f));
+            draw_text(&sprites, 466, 360, 6, 120, 255, 140, line);
+            draw_text(&sprites, 466, 406, 2, 200, 220, 255,
+                      vehicle_driving ? "KM/H" : "KM/H A PE");
 
             q += (sprites.count + 1) / 2;
             q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
