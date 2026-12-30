@@ -241,3 +241,118 @@ float mge_vehicle_apply_impact(mge_vehicle *vehicle, int zone,
     }
     return damage;
 }
+
+/* --- Entrar / dirigir / sair (ocupacao) ------------------------------- */
+
+void mge_vehicle_occupancy_init(mge_vehicle_occupancy *occupancy)
+{
+    if (!occupancy) {
+        return;
+    }
+    occupancy->occupied = 0;
+    occupancy->occupant_id = -1;
+    occupancy->enter_radius = MGE_VEHICLE_ENTER_RADIUS;
+    occupancy->max_enter_speed = MGE_VEHICLE_MAX_ENTER_SPEED;
+    occupancy->door_offset = MGE_VEHICLE_DOOR_OFFSET;
+}
+
+int mge_vehicle_is_occupied(const mge_vehicle_occupancy *occupancy)
+{
+    return occupancy && occupancy->occupied ? 1 : 0;
+}
+
+mge_vec3 mge_vehicle_door_position(const mge_vehicle *vehicle,
+                                   float door_offset)
+{
+    mge_vec3 right;
+    if (!vehicle) {
+        return mge_vec3_make(0.0f, 0.0f, 0.0f);
+    }
+    if (door_offset <= 0.0f) {
+        door_offset = MGE_VEHICLE_DOOR_OFFSET;
+    }
+    /* Porta do motorista: lado esquerdo, contra o vetor direita. */
+    right = mge_vehicle_right(vehicle);
+    return mge_vec3_make(vehicle->position.x - right.x * door_offset,
+                         vehicle->position.y,
+                         vehicle->position.z - right.z * door_offset);
+}
+
+int mge_vehicle_can_enter(const mge_vehicle *vehicle,
+                          const mge_vehicle_occupancy *occupancy,
+                          mge_vec3 player_pos, float enter_radius)
+{
+    float max_speed, dx, dz;
+    if (!vehicle || mge_vehicle_is_occupied(occupancy)) {
+        return 0;
+    }
+    if (enter_radius <= 0.0f) {
+        enter_radius = occupancy ? occupancy->enter_radius
+                                 : MGE_VEHICLE_ENTER_RADIUS;
+    }
+    max_speed = occupancy ? occupancy->max_enter_speed
+                          : MGE_VEHICLE_MAX_ENTER_SPEED;
+    if (mge_vehicle_speed(vehicle) > max_speed) {
+        return 0; /* em movimento nao entra */
+    }
+    dx = player_pos.x - vehicle->position.x;
+    dz = player_pos.z - vehicle->position.z;
+    return dx * dx + dz * dz <= enter_radius * enter_radius ? 1 : 0;
+}
+
+int mge_vehicle_enter(mge_vehicle *vehicle,
+                      mge_vehicle_occupancy *occupancy,
+                      int occupant_id, mge_vec3 player_pos,
+                      float enter_radius)
+{
+    if (!occupancy ||
+        !mge_vehicle_can_enter(vehicle, occupancy, player_pos,
+                               enter_radius)) {
+        return 0;
+    }
+    occupancy->occupied = 1;
+    occupancy->occupant_id = occupant_id;
+    return 1;
+}
+
+int mge_vehicle_exit(mge_vehicle *vehicle,
+                     mge_vehicle_occupancy *occupancy,
+                     mge_vec3 *out_player_pos)
+{
+    if (!vehicle || !mge_vehicle_is_occupied(occupancy)) {
+        return 0;
+    }
+    if (out_player_pos) {
+        *out_player_pos =
+            mge_vehicle_door_position(vehicle, occupancy->door_offset);
+    }
+    occupancy->occupied = 0;
+    occupancy->occupant_id = -1;
+    return 1;
+}
+
+mge_vehicle_input mge_vehicle_gated_input(
+    const mge_vehicle_occupancy *occupancy, mge_vehicle_input input)
+{
+    if (!mge_vehicle_is_occupied(occupancy)) {
+        input.throttle = 0.0f;
+        input.brake = 0.0f;
+        input.steer = 0.0f;
+        input.handbrake = 0;
+    }
+    return input;
+}
+
+int mge_vehicle_drive_step(mge_vehicle *vehicle,
+                           const mge_vehicle_occupancy *occupancy,
+                           mge_vehicle_input input, float dt)
+{
+    if (!vehicle) {
+        return 0;
+    }
+    /* Livre, o passo roda com input zerado: o veiculo rola por
+       inercia e para pelo atrito, sem responder ao jogador. */
+    mge_vehicle_step(vehicle, mge_vehicle_gated_input(occupancy, input),
+                     dt);
+    return mge_vehicle_is_occupied(occupancy);
+}

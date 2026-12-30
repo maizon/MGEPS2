@@ -101,4 +101,74 @@ float mge_vehicle_effective_grip(const mge_vehicle *vehicle, int handbrake);
 float mge_vehicle_apply_impact(mge_vehicle *vehicle, int zone,
                                float impact_speed);
 
+/* --- Entrar / dirigir / sair (ocupacao) ------------------------------- */
+
+/* Padroes da ocupacao: raio de entrada medido do centro do veiculo,
+ * velocidade maxima (quase parado) para poder entrar e distancia
+ * lateral da porta do motorista ate o centro do veiculo. */
+#define MGE_VEHICLE_ENTER_RADIUS 2.5f
+#define MGE_VEHICLE_MAX_ENTER_SPEED 0.5f
+#define MGE_VEHICLE_DOOR_OFFSET 1.3f
+
+/* Estado de ocupacao, separado de mge_vehicle para nao mudar a
+ * struct de fisica: um por veiculo. occupied 0 = livre, 1 = com
+ * motorista; occupant_id e quem entrou (-1 quando livre), para o
+ * jogo saber quem esta dirigindo. Os tres floats comecam nos
+ * padroes acima e podem ser ajustados apos o init. */
+typedef struct {
+    int occupied;
+    int occupant_id;
+    float enter_radius;
+    float max_enter_speed;
+    float door_offset;
+} mge_vehicle_occupancy;
+
+void mge_vehicle_occupancy_init(mge_vehicle_occupancy *occupancy);
+int mge_vehicle_is_occupied(const mge_vehicle_occupancy *occupancy);
+
+/* Posicao ao lado da porta do motorista (lado esquerdo do veiculo):
+ * centro menos o vetor direita vezes door_offset (<= 0 usa o
+ * padrao MGE_VEHICLE_DOOR_OFFSET). E onde o jogador aparece ao
+ * sair e um bom ponto de referencia para desenhar o prompt. */
+mge_vec3 mge_vehicle_door_position(const mge_vehicle *vehicle,
+                                   float door_offset);
+
+/* 1 se o jogador em player_pos pode entrar agora: veiculo livre,
+ * distancia XZ ao centro <= enter_radius (<= 0 usa o raio da
+ * ocupacao, ou o padrao se occupancy for NULL) e velocidade do
+ * veiculo <= max_enter_speed (quase parado). */
+int mge_vehicle_can_enter(const mge_vehicle *vehicle,
+                          const mge_vehicle_occupancy *occupancy,
+                          mge_vec3 player_pos, float enter_radius);
+
+/* Tenta entrar: se mge_vehicle_can_enter aprovar, marca ocupado com
+ * o occupant_id dado e retorna 1; senao nao muda nada e retorna 0. */
+int mge_vehicle_enter(mge_vehicle *vehicle,
+                      mge_vehicle_occupancy *occupancy,
+                      int occupant_id, mge_vec3 player_pos,
+                      float enter_radius);
+
+/* Sai do veiculo: se estava ocupado, marca livre e escreve em
+ * *out_player_pos (se nao for NULL) a posicao ao lado da porta do
+ * motorista, retornando 1. Se ja estava livre, retorna 0. Sair nao
+ * exige veiculo parado (quem chama decide se permite pular fora);
+ * a velocidade do jogador ao sair e responsabilidade de quem chama. */
+int mge_vehicle_exit(mge_vehicle *vehicle,
+                     mge_vehicle_occupancy *occupancy,
+                     mge_vec3 *out_player_pos);
+
+/* Input filtrado pela ocupacao: ocupado devolve o input como veio;
+ * livre devolve input zerado (sem acelerador, freio, direcao nem
+ * freio de mao), para o input de dirigir so valer com motorista. */
+mge_vehicle_input mge_vehicle_gated_input(
+    const mge_vehicle_occupancy *occupancy, mge_vehicle_input input);
+
+/* Um passo de simulacao ja com o filtro de ocupacao: livre, o
+ * veiculo so rola por inercia/atrito (input zerado); ocupado, o
+ * input vale integralmente. Retorna 1 se o input foi aplicado
+ * (ocupado), 0 se foi ignorado. */
+int mge_vehicle_drive_step(mge_vehicle *vehicle,
+                           const mge_vehicle_occupancy *occupancy,
+                           mge_vehicle_input input, float dt);
+
 #endif

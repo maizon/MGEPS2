@@ -400,3 +400,132 @@ int mge_skin_transform_vertices(const mge_skin_vertex *vertices, int count,
     }
     return transformed;
 }
+
+/* --- Caminhada procedural --------------------------------------------- */
+
+#define MGE_WALK_TWO_PI 6.28318531f
+
+/* Pais na ordem dos indices MGE_WALK_BONE_*: o pai sempre vem antes
+ * do filho, como mge_skeleton_add_bone exige. */
+static const int walk_parents[MGE_WALK_BONE_COUNT] = {
+    MGE_BONE_NO_PARENT,        /* HIPS */
+    MGE_WALK_BONE_HIPS,        /* TORSO */
+    MGE_WALK_BONE_TORSO,       /* HEAD */
+    MGE_WALK_BONE_TORSO,       /* UPPER_ARM_LEFT */
+    MGE_WALK_BONE_UPPER_ARM_LEFT,  /* FOREARM_LEFT */
+    MGE_WALK_BONE_TORSO,       /* UPPER_ARM_RIGHT */
+    MGE_WALK_BONE_UPPER_ARM_RIGHT, /* FOREARM_RIGHT */
+    MGE_WALK_BONE_HIPS,        /* THIGH_LEFT */
+    MGE_WALK_BONE_THIGH_LEFT,  /* SHIN_LEFT */
+    MGE_WALK_BONE_HIPS,        /* THIGH_RIGHT */
+    MGE_WALK_BONE_THIGH_RIGHT  /* SHIN_RIGHT */
+};
+
+int mge_walk_skeleton_init(mge_skeleton *out_skeleton)
+{
+    int i;
+    if (!out_skeleton) {
+        return 0;
+    }
+    mge_skeleton_init(out_skeleton);
+    for (i = 0; i < MGE_WALK_BONE_COUNT; i++) {
+        if (mge_skeleton_add_bone(out_skeleton, walk_parents[i]) != i) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static mge_quat walk_pitch(float angle_rad)
+{
+    return mge_quat_from_axis_angle(mge_vec3_make(1.0f, 0.0f, 0.0f),
+                                    angle_rad);
+}
+
+static mge_quat walk_yaw(float angle_rad)
+{
+    return mge_quat_from_axis_angle(mge_vec3_make(0.0f, 1.0f, 0.0f),
+                                    angle_rad);
+}
+
+static mge_quat walk_roll(float angle_rad)
+{
+    return mge_quat_from_axis_angle(mge_vec3_make(0.0f, 0.0f, 1.0f),
+                                    angle_rad);
+}
+
+int mge_walk_pose(float phase, float amplitude, mge_pose *out_pose)
+{
+    float amp, swing, hip_y;
+
+    if (!out_pose) {
+        return 0;
+    }
+    amp = clampf(amplitude, 0.0f, 1.5f);
+    /* Fase da volta: 0 e 1 (e qualquer inteiro) sao a mesma pose, e
+     * tudo abaixo e seno/cosseno do ciclo, entao a pose e continua
+     * na emenda do loop. */
+    phase = phase - floorf(phase);
+    swing = sinf(MGE_WALK_TWO_PI * phase);
+    /* Balanco vertical do quadril: dois sobe-e-desce por ciclo,
+     * +-3.5 cm na amplitude normal. */
+    hip_y = 0.95f - 0.035f * amp * cosf(2.0f * MGE_WALK_TWO_PI * phase);
+
+    mge_pose_init_identity(out_pose, MGE_WALK_BONE_COUNT);
+
+    /* Quadril: altura oscilando, balanco lateral leve e giro
+       contrario ao tronco. */
+    mge_pose_set_bone(
+        out_pose, MGE_WALK_BONE_HIPS,
+        mge_vec3_make(0.02f * amp * swing, hip_y, 0.0f),
+        mge_quat_normalize(mge_quat_multiply(
+            walk_yaw(-0.06f * amp * swing),
+            walk_roll(0.04f * amp * swing))));
+    /* Tronco: inclinado para a frente e girando contra o quadril
+       (ombros contrarios aos quadris, como andando de verdade). */
+    mge_pose_set_bone(
+        out_pose, MGE_WALK_BONE_TORSO, mge_vec3_make(0.0f, 0.18f, 0.0f),
+        mge_quat_normalize(mge_quat_multiply(
+            walk_yaw(0.08f * amp * swing), walk_pitch(0.08f * amp))));
+    /* Cabeca compensa metade do giro do tronco e a inclinacao,
+       para o olhar ficar estavel. */
+    mge_pose_set_bone(
+        out_pose, MGE_WALK_BONE_HEAD, mge_vec3_make(0.0f, 0.42f, 0.0f),
+        mge_quat_normalize(mge_quat_multiply(
+            walk_yaw(-0.04f * amp * swing), walk_pitch(-0.05f * amp))));
+
+    /* Bracos contrarios as pernas do mesmo lado: braco esquerdo vai
+       para tras quando a perna esquerda vai para a frente. */
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_UPPER_ARM_LEFT,
+                      mge_vec3_make(-0.22f, 0.34f, 0.0f),
+                      walk_pitch(-0.45f * amp * swing));
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_UPPER_ARM_RIGHT,
+                      mge_vec3_make(0.22f, 0.34f, 0.0f),
+                      walk_pitch(0.45f * amp * swing));
+    /* Cotovelo sempre um pouco dobrado para a frente, dobrando mais
+       quando o braco esta atras. */
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_FOREARM_LEFT,
+                      mge_vec3_make(0.0f, -0.28f, 0.0f),
+                      walk_pitch(amp * (0.32f + 0.14f * swing)));
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_FOREARM_RIGHT,
+                      mge_vec3_make(0.0f, -0.28f, 0.0f),
+                      walk_pitch(amp * (0.32f - 0.14f * swing)));
+
+    /* Pernas em oposicao de fase: coxa esquerda a +0.55 rad quando a
+       direita esta a -0.55 rad, e vice-versa meio ciclo depois. */
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_THIGH_LEFT,
+                      mge_vec3_make(-0.10f, -0.05f, 0.0f),
+                      walk_pitch(0.55f * amp * swing));
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_THIGH_RIGHT,
+                      mge_vec3_make(0.10f, -0.05f, 0.0f),
+                      walk_pitch(-0.55f * amp * swing));
+    /* Joelho dobra para tras (angulo negativo): reto com a perna
+       plantada a frente, dobrado no balanco da perna. */
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_SHIN_LEFT,
+                      mge_vec3_make(0.0f, -0.42f, 0.0f),
+                      walk_pitch(-0.45f * amp * (1.0f - swing)));
+    mge_pose_set_bone(out_pose, MGE_WALK_BONE_SHIN_RIGHT,
+                      mge_vec3_make(0.0f, -0.42f, 0.0f),
+                      walk_pitch(-0.45f * amp * (1.0f + swing)));
+    return 1;
+}

@@ -91,4 +91,51 @@ void mge_ai_walker_set_target(mge_ai_walker *walker, mge_vec3 target);
 int mge_ai_walker_update(mge_ai_walker *walker, const mge_ai_grid *grid,
                          float dt);
 
+/* --- Desvio de obstaculos dinamicos (steering) ----------------------- */
+
+/* Obstaculo circular no plano XZ: um predio (velocity zero) ou um
+ * veiculo em movimento (velocity em unidades de mundo por segundo).
+ * radius e o raio do obstaculo; o raio do pedestre e a folga sao
+ * somados na hora do desvio. */
+typedef struct {
+    mge_vec3 position;
+    float radius;
+    mge_vec3 velocity;
+} mge_ai_obstacle;
+
+/* Velocidade desejada de um pedestre em position querendo chegar a
+ * target andando a speed, desviando dos obstaculos dados.
+ *
+ * Metodo deterministico, sem alocacao: testa um leque fixo de
+ * direcoes candidatas (reto, desvios para a direita e para a
+ * esquerda em angulos crescentes, meia velocidade e parado) e
+ * calcula a distancia minima exata de cada uma, num horizonte de
+ * 2 segundos, contra a posicao prevista de cada obstaculo
+ * (position + velocity * t). Vence a
+ * candidata segura de menor custo (menor desvio de direcao; parar
+ * so vence se nenhuma candidata em movimento for segura). Segura =
+ * nunca entra em radius + agent_radius + clearance de nenhum
+ * obstaculo durante o horizonte. Empate de lado (obstaculo bem de
+ * frente) desvia sempre para a DIREITA do pedestre. Se nenhuma
+ * candidata for segura (ex.: ja nasceu dentro da folga), vence a
+ * que maximiza a distancia minima prevista, ou seja, a que escapa.
+ *
+ * Retorna velocidade no plano XZ (y = 0) com modulo speed, speed/2
+ * ou 0. Retorna zero se ja estiver no alvo ou speed <= 0.
+ * obstacles pode ser NULL com obstacle_count 0 (anda reto).
+ * Pressupoe o alvo fora do raio+folga de qualquer obstaculo. */
+mge_vec3 mge_ai_steer_avoid(mge_vec3 position, mge_vec3 target,
+                            float speed, float agent_radius,
+                            const mge_ai_obstacle *obstacles,
+                            int obstacle_count, float clearance);
+
+/* Como mge_ai_walker_update, mas desviando dos obstaculos circulares
+ * (predios e veiculos em movimento) via mge_ai_steer_avoid em vez
+ * da grade. Avanca dt segundos e retorna 1 se chegou ao alvo
+ * (distancia menor que um passo), 0 caso contrario. */
+int mge_ai_walker_update_avoid(mge_ai_walker *walker,
+                               const mge_ai_obstacle *obstacles,
+                               int obstacle_count, float agent_radius,
+                               float clearance, float dt);
+
 #endif

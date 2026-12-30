@@ -111,4 +111,47 @@ int mge_skin_transform_vertices(const mge_skin_vertex *vertices, int count,
                                 mge_vec3 *out_positions,
                                 mge_vec3 *out_normals);
 
+/* --- Caminhada procedural --------------------------------------------- */
+
+/* Esqueleto humanoide procedural da caminhada (11 ossos). Convencao:
+ * personagem olhando para -Z, +Y para cima, +X para a direita dele;
+ * LEFT/RIGHT sao os lados do personagem. Pais:
+ *   HIPS (raiz) -> TORSO -> HEAD, UPPER_ARM_LEFT/RIGHT -> FOREARM_*;
+ *   HIPS -> THIGH_LEFT/RIGHT -> SHIN_LEFT/RIGHT.
+ * As translacoes locais da pose gerada ja sao os offsets de repouso
+ * (quadril a ~0.95 m, coxa 0.42 m, canela abaixo dela, braco
+ * 0.28 m etc.); a inversa do bind comeca identidade, quem for fazer
+ * skinning de uma malha propria ajusta com
+ * mge_skeleton_set_inverse_bind. Rotacao positiva no eixo X balanca
+ * o membro para a frente (-Z). */
+enum {
+    MGE_WALK_BONE_HIPS = 0,
+    MGE_WALK_BONE_TORSO = 1,
+    MGE_WALK_BONE_HEAD = 2,
+    MGE_WALK_BONE_UPPER_ARM_LEFT = 3,
+    MGE_WALK_BONE_FOREARM_LEFT = 4,
+    MGE_WALK_BONE_UPPER_ARM_RIGHT = 5,
+    MGE_WALK_BONE_FOREARM_RIGHT = 6,
+    MGE_WALK_BONE_THIGH_LEFT = 7,
+    MGE_WALK_BONE_SHIN_LEFT = 8,
+    MGE_WALK_BONE_THIGH_RIGHT = 9,
+    MGE_WALK_BONE_SHIN_RIGHT = 10,
+    MGE_WALK_BONE_COUNT = 11
+};
+
+/* Monta o esqueleto humanoide acima (pais na ordem dos indices).
+ * Retorna 1 em sucesso, 0 se out_skeleton for NULL. */
+int mge_walk_skeleton_init(mge_skeleton *out_skeleton);
+
+/* Pose de caminhada deterministica, sem alocacao: phase e o ciclo
+ * 0..1 (valores fora da faixa dao a volta; fase 0 e fase 1 sao a
+ * mesma pose) e amplitude e um multiplicador 0..1.5 (0 = parado na
+ * pose neutra, 1 = caminhada normal, coxa balancando ~0.55 rad).
+ * Pernas em oposicao de fase, bracos contrarios as pernas do mesmo
+ * lado, joelho dobrando na fase de balanco da perna, cotovelo com
+ * dobra leve, tronco inclinado e girando de leve contra o quadril e
+ * balanco vertical do quadril (dois por ciclo). Todos os quaternions
+ * saem normalizados. Retorna 1 em sucesso, 0 se out_pose for NULL. */
+int mge_walk_pose(float phase, float amplitude, mge_pose *out_pose);
+
 #endif

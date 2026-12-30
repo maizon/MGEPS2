@@ -353,3 +353,190 @@ int mge_ai_walker_update(mge_ai_walker *walker, const mge_ai_grid *grid,
     }
     return 0; /* cercado: fica parado neste tick */
 }
+
+/* --- Desvio de obstaculos dinamicos (steering) ----------------------- */
+
+/* Horizonte da previsao, em segundos. */
+#define MGE_AI_STEER_HORIZON 2.0f
+
+/* Folga minima prevista de uma velocidade candidata: menor
+ * (distancia - raio efetivo) contra todos os obstaculos ao longo do
+ * horizonte, com a posicao do obstaculo antecipada pela velocidade
+ * dele. O movimento relativo e linear, entao a distancia minima e
+ * exata (instante de maior aproximacao limitado ao horizonte), sem
+ * amostragem que pudesse perder o ponto mais perto entre amostras
+ * quando o obstaculo e rapido. Negativa = a candidata entra no
+ * raio+folga. */
+static float steer_min_clearance(mge_vec3 position, mge_vec3 velocity,
+                                 float agent_radius, float clearance,
+                                 const mge_ai_obstacle *obstacles,
+                                 int obstacle_count)
+{
+    float worst = 1.0e30f;
+    int i;
+    for (i = 0; i < obstacle_count; i++) {
+        float radius = obstacles[i].radius > 0.0f ? obstacles[i].radius
+                                                  : 0.0f;
+        float effective = radius + agent_radius + clearance;
+        float rel_x = position.x - obstacles[i].position.x;
+        float rel_z = position.z - obstacles[i].position.z;
+        float rel_vx = velocity.x - obstacles[i].velocity.x;
+        float rel_vz = velocity.z - obstacles[i].velocity.z;
+        float speed_sq = rel_vx * rel_vx + rel_vz * rel_vz;
+        float t = 0.0f;
+        float dx, dz, margin;
+        if (speed_sq > 0.000001f) {
+            t = -(rel_x * rel_vx + rel_z * rel_vz) / speed_sq;
+            if (t < 0.0f) t = 0.0f;
+            if (t > MGE_AI_STEER_HORIZON) t = MGE_AI_STEER_HORIZON;
+        }
+        dx = rel_x + rel_vx * t;
+        dz = rel_z + rel_vz * t;
+        margin = sqrtf(dx * dx + dz * dz) - effective;
+        if (margin < worst) worst = margin;
+    }
+    return worst;
+}
+
+mge_vec3 mge_ai_steer_avoid(mge_vec3 position, mge_vec3 target,
+                            float speed, float agent_radius,
+                            const mge_ai_obstacle *obstacles,
+                            int obstacle_count, float clearance)
+{
+    /* Desvios candidatos em radianos, do menor para o maior; o lado
+     * positivo (direita do pedestre) vem antes do negativo em cada
+     * magnitude, entao o empate de frente desvia para a direita. */
+    static const float offsets[] = {
+        0.0f,
+        0.174533f, -0.174533f,   /* 10 graus */
+        0.349066f, -0.349066f,   /* 20 graus */
+        0.523599f, -0.523599f,   /* 30 graus */
+        0.785398f, -0.785398f,   /* 45 graus */
+        1.047198f, -1.047198f,   /* 60 graus */
+        1.396263f, -1.396263f,   /* 80 graus */
+        1.745329f, -1.745329f,   /* 100 graus */
+        2.181662f, -2.181662f,   /* 125 graus */
+        2.617994f, -2.617994f,   /* 150 graus */
+        3.141593f                /* meia-volta */
+    };
+    static const float speed_factors[] = {1.0f, 0.5f};
+    float dx, dz, distance, dir_x, dir_z, right_x, right_z;
+    mge_vec3 best_safe_vel, best_any_vel;
+    float best_safe_cost = 1.0e30f;
+    float best_any_margin = -1.0e30f;
+    float best_any_cost = 1.0e30f;
+    int have_safe = 0;
+    int f, o;
+
+    if (speed <= 0.0f) return mge_vec3_make(0.0f, 0.0f, 0.0f);
+    dx = target.x - position.x;
+    dz = target.z - position.z;
+    distance = sqrtf(dx * dx + dz * dz);
+    if (distance < 0.0001f) return mge_vec3_make(0.0f, 0.0f, 0.0f);
+    dir_x = dx / distance;
+    dir_z = dz / distance;
+    /* Direita de (x,z) vista de cima e (-z,x), como no walker. */
+    right_x = -dir_z;
+    right_z = dir_x;
+    if (agent_radius < 0.0f) agent_radius = 0.0f;
+    if (clearance < 0.0f) clearance = 0.0f;
+    if (!obstacles || obstacle_count <= 0) {
+        return mge_vec3_make(dir_x * speed, 0.0f, dir_z * speed);
+    }
+
+    best_safe_vel = mge_vec3_make(0.0f, 0.0f, 0.0f);
+    best_any_vel = best_safe_vel;
+
+    /* Candidatas em movimento: velocidade cheia primeiro, depois
+     * meia (com penalidade de custo, para preferir desviar a
+     * frear). Custo = desvio de direcao + penalidade de velocidade
+     * - bonus pequeno pela folga sobrando, que evita raspar no
+     * limite do raio+folga quando um desvio um pouco maior e folgado. */
+    for (f = 0; f < 2; f++) {
+        for (o = 0; o < (int)(sizeof(offsets) / sizeof(offsets[0])); o++) {
+            float angle = offsets[o];
+            float cos_a = cosf(angle);
+            float sin_a = sinf(angle);
+            float cand_speed = speed * speed_factors[f];
+            mge_vec3 velocity = mge_vec3_make(
+                (dir_x * cos_a + right_x * sin_a) * cand_speed, 0.0f,
+                (dir_z * cos_a + right_z * sin_a) * cand_speed);
+            float margin = steer_min_clearance(position, velocity,
+                                               agent_radius, clearance,
+                                               obstacles, obstacle_count);
+            float capped = margin > 2.0f ? 2.0f : margin;
+            float cost = (angle < 0.0f ? -angle : angle) +
+                         (1.0f - speed_factors[f]) * 2.4f -
+                         0.03f * capped;
+            if (margin >= 0.0f && cost < best_safe_cost - 0.000001f) {
+                best_safe_cost = cost;
+                best_safe_vel = velocity;
+                have_safe = 1;
+            }
+            if (margin > best_any_margin + 0.000001f ||
+                (margin > best_any_margin - 0.000001f &&
+                 cost < best_any_cost)) {
+                best_any_margin = margin;
+                best_any_cost = cost;
+                best_any_vel = velocity;
+            }
+        }
+    }
+
+    /* Candidata parado: custo alto, so vence se nenhuma em movimento
+     * for segura (ex.: veiculo cruzando bem na frente). */
+    {
+        mge_vec3 velocity = mge_vec3_make(0.0f, 0.0f, 0.0f);
+        float margin = steer_min_clearance(position, velocity,
+                                           agent_radius, clearance,
+                                           obstacles, obstacle_count);
+        float capped = margin > 2.0f ? 2.0f : margin;
+        float cost = 3.5f - 0.03f * capped;
+        if (margin >= 0.0f && cost < best_safe_cost - 0.000001f) {
+            best_safe_cost = cost;
+            best_safe_vel = velocity;
+            have_safe = 1;
+        }
+        if (margin > best_any_margin + 0.000001f ||
+            (margin > best_any_margin - 0.000001f &&
+             cost < best_any_cost)) {
+            best_any_margin = margin;
+            best_any_cost = cost;
+            best_any_vel = velocity;
+        }
+    }
+
+    /* Sem candidata segura, devolve a que mais se afasta do perigo
+     * (escape de quem ja esta dentro da folga). */
+    return have_safe ? best_safe_vel : best_any_vel;
+}
+
+int mge_ai_walker_update_avoid(mge_ai_walker *walker,
+                               const mge_ai_obstacle *obstacles,
+                               int obstacle_count, float agent_radius,
+                               float clearance, float dt)
+{
+    float dx, dz, distance, step;
+    mge_vec3 velocity;
+    if (!walker) return 1;
+    if (walker->arrived) return 1;
+
+    dx = walker->target.x - walker->position.x;
+    dz = walker->target.z - walker->position.z;
+    distance = sqrtf(dx * dx + dz * dz);
+    step = walker->speed * (dt > 0.0f ? dt : 0.0f);
+    if (distance <= step || distance < 0.0001f) {
+        walker->position.x = walker->target.x;
+        walker->position.z = walker->target.z;
+        walker->arrived = 1;
+        return 1;
+    }
+    if (step <= 0.0f) return 0;
+
+    velocity = mge_ai_steer_avoid(walker->position, walker->target,
+                                  walker->speed, agent_radius,
+                                  obstacles, obstacle_count, clearance);
+    walker->position.x += velocity.x * dt;
+    walker->position.z += velocity.z * dt;
+    return 0;
+}

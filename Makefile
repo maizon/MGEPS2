@@ -5,7 +5,7 @@ CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/c
 
 .PHONY: test bench clean ps2-check
 
-test: build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache
+test: build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache build/test_round48_core
 	./build/test_core
 	./build/test_systems
 	./build/test_chunk_io
@@ -17,6 +17,8 @@ test: build/test_core build/test_systems build/test_chunk_io build/test_anim_veh
 	./build/test_render
 	./build/test_save_world
 	./build/test_chunk_cache
+	./build/test_round48_core
+	python3 tests/test_make_iso.py
 	python3 tests/test_chunk_tool.py
 	python3 tools/chunk_tool.py /tmp/mgeps2_chunk_teste.bin > /dev/null
 	python3 tools/chunk_tool.py --check /tmp/mgeps2_chunk_teste.bin > /dev/null
@@ -85,3 +87,7 @@ build/test_save_world: tests/test_save_world.c $(CORE_SRC)
 build/test_chunk_cache: tests/test_chunk_cache.c $(CORE_SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) tests/test_chunk_cache.c $(CORE_SRC) -lm -o $@
+
+build/test_round48_core: tests/test_round48_core.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_round48_core.c $(CORE_SRC) -lm -o $@

@@ -62,3 +62,23 @@ e módulos novos); as variações acima são ruído de medição no PC.
 | render queue 1024 cull/sort x200 | 18,11 ms | novo (9 batches médios) |
 | transform+fog 24 verts x20000 | 11,84 ms | novo |
 | prefetch sim 200 chunks | misses pós-warmup 1330 -> 0 | simulação, não benchmark de CPU |
+
+## 2026-12-30 — rodada ISO/boot + desvio/caminhada/veiculo
+
+Maquina carregada nesta rodada (arena 0,55 -> 0,59-0,89 ms entre
+execucoes): variacoes sao ruido de carga, nenhum caminho quente
+medido mudou de codigo (adicoes em ai/animation/vehicle nao
+entram nos loops medidos; main.c/ISO nao sao benchmark de PC).
+
+| Teste | Resultado | Nota |
+| --- | --- | --- |
+| arena alloc x200000 | 0,59-0,89 ms | ruido de carga |
+| culling x200000 | 2,95-3,04 ms | ruido |
+| chunk priority x200000 | 2,19-2,54 ms | ruido |
+| stream fill/drain x1562 | 11,63-11,80 ms | ruido |
+| skinning 10000 verts x20 | 10,34-11,67 ms | ruido |
+| astar 64x64 x200 | 19,44-19,57 ms | sem regressao |
+| mixer 8 canais 1s x20 | 10,70-10,73 ms | sem regressao |
+| vehicle step x200000 | 19,68-20,39 ms | ruido |
+| render queue 1024 cull/sort x200 | 18,18-19,09 ms | ruido (9 batches) |
+| transform+fog 24 verts x20000 | 14,28-15,08 ms | ruido de carga; codigo nao mudou |

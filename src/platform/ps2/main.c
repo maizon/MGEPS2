@@ -25,12 +25,35 @@
  *   - Profiler na tela: FPS, ms de trabalho do frame (timer EE),
  *     status VU1/chunk/audio, barra de orcamento e radar de chunks.
  *   - Save no memory card (slot 0) com X, como antes.
+ *   - Frustum culling por predio: planos reais extraidos da
+ *     view-projection (mge_frustum_from_view_projection) e teste
+ *     AABB x frustum (mge_aabb_visible); contador DRAW/CULL no
+ *     overlay. Torre, pedestres, personagem e veiculo tambem
+ *     passam pelo teste (fora da contagem de predios).
+ *   - Personagem procedural articulado andando em circulo na
+ *     praca: quadril/tronco/cabeca/bracos/antebracos/coxas/
+ *     canelas em caixas orientadas, balanco de caminhada por
+ *     seno (pernas em oposicao, bracos contrarios). Sem assets.
+ *   - Veiculo dirigivel: Triangulo perto entra (camera chase,
+ *     analogico esquerdo acelera/freia/vira via
+ *     mge_vehicle_step), Triangulo de novo sai ao lado dele.
+ *     Antes da primeira vez ele roda o circuito automatico;
+ *     depois de dirigido, ao sair fica parado onde parou
+ *     (sem teleporte de volta ao circuito). Colide com os
+ *     predios pela mesma fonte deterministica do desenho.
+ *   - Pedestres com steering local: desviam do veiculo
+ *     (parado, no circuito ou dirigido) e dos predios, com
+ *     resolucao dura para nunca atravessar nenhum dos dois.
  *
  * Controles (DualShock, porta 0):
- *   Analogico esquerdo .. mover camera (frente/tras/lados)
- *   Analogico direito ... olhar (girar/inclinar)
- *   L1 / R1 ............. descer / subir camera
- *   Triangulo ........... para / retoma o giro do cubo
+ *   Analogico esquerdo .. mover camera (a pe) / dirigir (no carro:
+ *                         cima acelera, baixo freia/re, lados viram)
+ *   Analogico direito ... olhar (girar/inclinar; no carro, desvio
+ *                         temporario da camera chase)
+ *   L1 / R1 ............. descer / subir camera (no carro: altura
+ *                         da camera chase)
+ *   Triangulo ........... perto do veiculo: entra/sai dele;
+ *                         longe: para / retoma o giro do cubo
  *   X (Cross) ........... grava save no memory card
  *   Circulo ............. toca o tom de audio (se audsrv subiu)
  *   Quadrado ............ alterna cubo VU1 / CPU (fallback manual)
@@ -56,6 +79,7 @@
 #include <packet2_chain.h>
 #include <packet2_utils.h>
 #include <packet2_vif.h>
+#include <sifrpc.h>
 #include <audsrv.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +97,7 @@
 #include "mgeps2/profiler.h"
 #include "mgeps2/save.h"
 #include "mgeps2/stream.h"
+#include "mgeps2/vehicle.h"
 
 #define SCREEN_W 512
 #define SCREEN_H 448
@@ -141,6 +166,17 @@ static int loaded_cz[MAX_LOADED_CHUNKS];
 static int loaded_count = 0;
 static int loaded_ring = 0;
 static mge_profiler profiler;
+
+/* ---- Frustum culling (planos da view-projection do frame) ---- */
+static mge_plane frustum_planes[6];
+static int frustum_draw_count = 0; /* predios desenhados no frame */
+static int frustum_cull_count = 0; /* predios cortados no frame */
+
+/* ---- Veiculo: circuito automatico ate ser dirigido 1 vez ---- */
+static mge_vehicle vehicle;
+static int vehicle_driving = 0;    /* jogador dentro */
+static int vehicle_ever_driven = 0; /* depois, fica onde parou */
+static float vehicle_circuit_dist = 0.0f;
 
 /* ---- Fonte 5x7 propria (bitmap gerado a mao, sem asset) ---- */
 static const char font_charset[] =
@@ -431,6 +467,63 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
     }
 }
 
+/* 1 se a caixa (centro + meias-extensoes) pode estar no frustum. */
+static int box_visible(float cx, float cy, float cz,
+                       float hx, float hy, float hz)
+{
+    mge_aabb box;
+    box.min = mge_vec3_make(cx - hx, cy - hy, cz - hz);
+    box.max = mge_vec3_make(cx + hx, cy + hy, cz + hz);
+    return mge_aabb_visible(&box, frustum_planes, 6);
+}
+
+/* Caixa procedural orientada: centro + base ortonormal (bx,by,bz)
+ * + meias-extensoes. Serve para membros do personagem, pedestres
+ * virando e o veiculo com heading. 6 faces, luz por face local. */
+static void emit_oriented_box(batch_t *batch, const mge_mat4 *vp,
+                              mge_vec3 cam, mge_vec3 center,
+                              mge_vec3 bx, mge_vec3 by, mge_vec3 bz,
+                              float hx, float hy, float hz,
+                              unsigned char r, unsigned char g,
+                              unsigned char b)
+{
+    static const float shade[6] = {0.75f, 0.55f, 1.00f,
+                                   0.45f, 0.85f, 0.65f};
+    static const float combo[4][2] = {{-1, -1}, {1, -1},
+                                      {1, 1}, {-1, 1}};
+    mge_vec3 axis[3];
+    float half[3];
+    int f, k;
+    axis[0] = bx; axis[1] = by; axis[2] = bz;
+    half[0] = hx; half[1] = hy; half[2] = hz;
+    for (f = 0; f < 6; f++) {
+        int a = f / 2;
+        int u = (a + 1) % 3, v = (a + 2) % 3;
+        float sign = (f & 1) ? -1.0f : 1.0f;
+        float light = shade[f];
+        unsigned char fr = (unsigned char)(r * light);
+        unsigned char fg = (unsigned char)(g * light);
+        unsigned char fb = (unsigned char)(b * light);
+        emit_vertex corner[4];
+        emit_vertex tri[3];
+        for (k = 0; k < 4; k++) {
+            float c[3];
+            mge_vec3 p = center;
+            c[a] = sign * half[a];
+            c[u] = combo[k][0] * half[u];
+            c[v] = combo[k][1] * half[v];
+            p = mge_vec3_add(p, mge_vec3_scale(axis[0], c[0]));
+            p = mge_vec3_add(p, mge_vec3_scale(axis[1], c[1]));
+            p = mge_vec3_add(p, mge_vec3_scale(axis[2], c[2]));
+            corner[k] = ev(p.x, p.y, p.z, 0.0f, 0.0f, fr, fg, fb);
+        }
+        tri[0] = corner[0]; tri[1] = corner[1]; tri[2] = corner[2];
+        batch_triangle(batch, vp, cam, tri);
+        tri[0] = corner[0]; tri[1] = corner[2]; tri[2] = corner[3];
+        batch_triangle(batch, vp, cam, tri);
+    }
+}
+
 static unsigned int chunk_hash(int cx, int cz, int i)
 {
     unsigned int h = (unsigned int)(cx * 374761393 + cz * 668265263 +
@@ -524,17 +617,24 @@ static int building_params(int cx, int cz, int i, int detail,
     return !(*bx * *bx + *bz * *bz < 100.0f); /* praca do cubo livre */
 }
 
-/* Colisao ativa da camera com os predios detalhados ao redor:
- * empurra para fora no plano XZ (mge_aabb_resolve_xz do nucleo).
- * Acima do telhado nao colide. Retorna quantos impactos resolveu. */
-static int collide_camera(const mge_world_grid *grid, mge_vec3 *cam_pos)
+/* Colisao XZ com os predios detalhados ao redor, empurrando para
+ * fora (mge_aabb_resolve_xz do nucleo) a partir da mesma fonte
+ * deterministica do desenho (building_params). Acima do telhado
+ * nao colide. only_loaded=1 ignora chunk ainda nao carregado (a
+ * camera, cujo predio nem foi desenhado); o veiculo usa 0 para
+ * nunca atravessar predio que ainda esta entrando no streaming.
+ * out_push (opcional) recebe o empurrao total. Retorna impactos. */
+static int collide_xz(const mge_world_grid *grid, mge_vec3 *pos,
+                      float radius, int only_loaded,
+                      mge_vec3 *out_push)
 {
     int ccx, ccz, dx, dz, i, hits = 0;
-    mge_chunk_coords(grid, cam_pos->x, cam_pos->z, &ccx, &ccz);
+    mge_vec3 total = mge_vec3_make(0.0f, 0.0f, 0.0f);
+    mge_chunk_coords(grid, pos->x, pos->z, &ccx, &ccz);
     for (dz = -1; dz <= 1; dz++) {
         for (dx = -1; dx <= 1; dx++) {
             int cx = ccx + dx, cz = ccz + dz;
-            if (!chunk_is_loaded(cx, cz)) {
+            if (only_loaded && !chunk_is_loaded(cx, cz)) {
                 continue;
             }
             for (i = 0; i < 4; i++) {
@@ -546,80 +646,453 @@ static int collide_camera(const mge_world_grid *grid, mge_vec3 *cam_pos)
                                      &height)) {
                     continue;
                 }
-                if (cam_pos->y > height) {
+                if (pos->y > height) {
                     continue;
                 }
                 solid.min = mge_vec3_make(bx - half, 0.0f, bz - half);
                 solid.max = mge_vec3_make(bx + half, height, bz + half);
-                moving.min = mge_vec3_make(cam_pos->x - 0.4f, 0.0f,
-                                           cam_pos->z - 0.4f);
-                moving.max = mge_vec3_make(cam_pos->x + 0.4f, 1.8f,
-                                           cam_pos->z + 0.4f);
+                moving.min = mge_vec3_make(pos->x - radius, 0.0f,
+                                           pos->z - radius);
+                moving.max = mge_vec3_make(pos->x + radius, 1.8f,
+                                           pos->z + radius);
                 push = mge_aabb_resolve_xz(moving, &solid, &hit);
                 if (hit) {
-                    cam_pos->x += push.x;
-                    cam_pos->z += push.z;
+                    pos->x += push.x;
+                    pos->z += push.z;
+                    total.x += push.x;
+                    total.z += push.z;
                     hits++;
                 }
             }
         }
     }
+    if (out_push != NULL) {
+        *out_push = total;
+    }
     return hits;
 }
 
-/* Entidades de prova: pedestres andando nas ruas da grade e um
- * veiculo em circuito retangular, geometria procedural. Sem IA
- * de verdade ainda: prova desenho + movimento + escala. */
-static void emit_entities(batch_t *batch, const mge_mat4 *vp,
-                          mge_vec3 cam_pos, float t)
+static int collide_camera(const mge_world_grid *grid, mge_vec3 *cam_pos)
+{
+    return collide_xz(grid, cam_pos, 0.4f, 1, NULL);
+}
+
+/* ---- Pedestres com steering local, veiculo e personagem ----
+ * Pedestres tem estado proprio: andam de um extremo ao outro da
+ * sua rua (vai-e-volta), desviando do veiculo e dos predios com
+ * repulsao suave e resolucao dura no fim do passo, para nunca
+ * atravessar nenhum dos dois. Tudo local ao main.c, sem asset. */
+#define PED_COUNT 12
+typedef struct {
+    float x, z;       /* posicao no plano XZ */
+    float tx, tz;     /* alvo atual (extremo da rua) */
+    float speed;      /* m/s */
+    float heading;    /* radianos, convencao do veiculo */
+    float phase;      /* fase do balanco das pernas */
+    int axis;         /* 0: anda em X (rua z fixa), 1: em Z */
+} ped_t;
+static ped_t peds[PED_COUNT];
+
+static float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void peds_init(void)
+{
+    int i;
+    for (i = 0; i < PED_COUNT; i++) {
+        float lane = (float)((i % 4) - 2) * CHUNK_SIZE + 1.5f;
+        float along = -42.0f + fmodf((float)i * 17.0f, 84.0f);
+        float target = along < 0.0f ? 44.0f : -44.0f;
+        peds[i].axis = i & 1;
+        peds[i].speed = 1.2f + (float)(i % 3) * 0.4f;
+        peds[i].phase = (float)i * 1.7f;
+        if (peds[i].axis) {
+            peds[i].x = lane;   peds[i].z = along;
+            peds[i].tx = lane;  peds[i].tz = target;
+        } else {
+            peds[i].x = along;  peds[i].z = lane;
+            peds[i].tx = target; peds[i].tz = lane;
+        }
+        peds[i].heading = atan2f(peds[i].tx - peds[i].x,
+                                 -(peds[i].tz - peds[i].z));
+    }
+}
+
+/* Repulsao suave dos predios detalhados ao redor do pedestre:
+ * empurra a velocidade para longe do ponto mais proximo de cada
+ * AABB (mesma fonte deterministica do desenho/colisao). */
+static void ped_avoid_buildings(const mge_world_grid *grid, ped_t *ped,
+                                float *vx, float *vz)
+{
+    int ccx, ccz, dx, dz, i;
+    mge_chunk_coords(grid, ped->x, ped->z, &ccx, &ccz);
+    for (dz = -1; dz <= 1; dz++) {
+        for (dx = -1; dx <= 1; dx++) {
+            int cx = ccx + dx, cz = ccz + dz;
+            for (i = 0; i < 4; i++) {
+                float bx, bz, half, height, qx, qz, ex, ez, d2;
+                if (!building_params(cx, cz, i, 1, &bx, &bz, &half,
+                                     &height)) {
+                    continue;
+                }
+                qx = clampf(ped->x, bx - half, bx + half);
+                qz = clampf(ped->z, bz - half, bz + half);
+                ex = ped->x - qx;
+                ez = ped->z - qz;
+                d2 = ex * ex + ez * ez;
+                if (d2 > 1.6f * 1.6f) {
+                    continue;
+                }
+                if (d2 > 0.0001f) {
+                    float d = sqrtf(d2);
+                    float strength = (1.6f - d) / 1.6f * 2.5f;
+                    *vx += ex / d * strength;
+                    *vz += ez / d * strength;
+                } else {
+                    /* Dentro da caixa: foge do centro. */
+                    ex = ped->x - bx;
+                    ez = ped->z - bz;
+                    d2 = ex * ex + ez * ez;
+                    if (d2 > 0.0001f) {
+                        float d = sqrtf(d2);
+                        *vx += ex / d * 2.5f;
+                        *vz += ez / d * 2.5f;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Resolucao dura: pedestre nunca fica dentro de predio nem do
+ * retangulo orientado do veiculo (expandido pela margem dele). */
+static void ped_resolve_hard(const mge_world_grid *grid, ped_t *ped)
+{
+    mge_vec3 pos = mge_vec3_make(ped->x, 0.0f, ped->z);
+    mge_vec3 rel, fwd, right;
+    float lx, lf;
+    collide_xz(grid, &pos, 0.35f, 0, NULL);
+    ped->x = pos.x;
+    ped->z = pos.z;
+
+    fwd = mge_vehicle_forward(&vehicle);
+    right = mge_vehicle_right(&vehicle);
+    rel = mge_vec3_make(ped->x - vehicle.position.x, 0.0f,
+                        ped->z - vehicle.position.z);
+    lx = mge_vec3_dot(rel, right);
+    lf = mge_vec3_dot(rel, fwd);
+    if (lx > -1.35f && lx < 1.35f && lf > -2.45f && lf < 2.45f) {
+        float pen_x = 1.35f - fabsf(lx);
+        float pen_f = 2.45f - fabsf(lf);
+        if (pen_x < pen_f) {
+            lx = lx < 0.0f ? -1.35f : 1.35f;
+        } else {
+            lf = lf < 0.0f ? -2.45f : 2.45f;
+        }
+        ped->x = vehicle.position.x + right.x * lx + fwd.x * lf;
+        ped->z = vehicle.position.z + right.z * lx + fwd.z * lf;
+    }
+}
+
+static void update_pedestrians(const mge_world_grid *grid, float dt)
+{
+    int i;
+    for (i = 0; i < PED_COUNT; i++) {
+        ped_t *ped = &peds[i];
+        float dx = ped->tx - ped->x;
+        float dz = ped->tz - ped->z;
+        float dist = sqrtf(dx * dx + dz * dz);
+        float vx, vz, ex, ez, vd2;
+        if (dist < 1.2f) {
+            /* Chegou ao extremo: volta para o outro lado da rua. */
+            if (ped->axis) {
+                ped->tz = -ped->tz;
+            } else {
+                ped->tx = -ped->tx;
+            }
+            dx = ped->tx - ped->x;
+            dz = ped->tz - ped->z;
+            dist = sqrtf(dx * dx + dz * dz);
+        }
+        if (dist < 0.001f) {
+            dist = 0.001f;
+        }
+        vx = dx / dist * ped->speed;
+        vz = dz / dist * ped->speed;
+
+        /* Desvio do veiculo: repulsao + tangente no sentido da
+         * caminhada, comecando a 5 m (vale parado, no circuito
+         * automatico ou dirigido pelo jogador). */
+        ex = ped->x - vehicle.position.x;
+        ez = ped->z - vehicle.position.z;
+        vd2 = ex * ex + ez * ez;
+        if (vd2 < 5.0f * 5.0f && vd2 > 0.0001f) {
+            float vd = sqrtf(vd2);
+            float strength = (5.0f - vd) / 5.0f;
+            float ax = ex / vd, az = ez / vd;
+            float px = -az, pz = ax;
+            if (px * vx + pz * vz < 0.0f) {
+                px = -px;
+                pz = -pz;
+            }
+            vx += (ax * 3.0f + px * 1.8f) * strength;
+            vz += (az * 3.0f + pz * 1.8f) * strength;
+        }
+
+        ped_avoid_buildings(grid, ped, &vx, &vz);
+
+        ped->x += vx * dt;
+        ped->z += vz * dt;
+        ped_resolve_hard(grid, ped);
+        if (vx * vx + vz * vz > 0.01f) {
+            ped->heading = atan2f(vx, -vz);
+        }
+        ped->phase += dt * ped->speed * 4.2f;
+    }
+}
+
+/* Membro articulado: caixa do pivo ate o comprimento dado, com
+ * balanco angle em torno do eixo direito (positivo = para a
+ * frente). Retorna a ponta (joelho/cotovelo/tornozelo/punho). */
+static mge_vec3 emit_limb(batch_t *batch, const mge_mat4 *vp,
+                          mge_vec3 cam, mge_vec3 pivot,
+                          mge_vec3 right, mge_vec3 fwd,
+                          float angle, float length, float thick,
+                          unsigned char r, unsigned char g,
+                          unsigned char b)
+{
+    mge_vec3 dir = mge_vec3_add(mge_vec3_scale(fwd, sinf(angle)),
+                                mge_vec3_make(0.0f, -cosf(angle), 0.0f));
+    mge_vec3 center = mge_vec3_add(pivot,
+                                   mge_vec3_scale(dir, length * 0.5f));
+    mge_vec3 by = mge_vec3_scale(dir, -1.0f);
+    mge_vec3 bz = mge_vec3_cross(right, by);
+    emit_oriented_box(batch, vp, cam, center, right, by, bz,
+                      thick, length * 0.5f, thick, r, g, b);
+    return mge_vec3_add(pivot, mge_vec3_scale(dir, length));
+}
+
+static void emit_pedestrians(batch_t *batch, const mge_mat4 *vp,
+                             mge_vec3 cam_pos)
 {
     static const unsigned char shirts[4][3] = {
         {220, 80, 80}, {80, 160, 220}, {240, 200, 80}, {120, 220, 140}
     };
-    int i;
-    for (i = 0; i < 12; i++) {
-        float lane = (float)((i % 4) - 2) * CHUNK_SIZE + 1.5f;
-        float speed = 1.2f + (float)(i % 3) * 0.4f;
-        float span = 96.0f;
-        float along = fmodf(t * speed + (float)i * 17.0f, span * 2.0f);
-        float x, z;
+    int i, side;
+    for (i = 0; i < PED_COUNT; i++) {
+        const ped_t *ped = &peds[i];
         const unsigned char *col = shirts[i % 4];
-        if (along > span) {
-            along = span * 2.0f - along;
+        mge_vec3 fwd = mge_vec3_make(sinf(ped->heading), 0.0f,
+                                     -cosf(ped->heading));
+        mge_vec3 right = mge_vec3_make(cosf(ped->heading), 0.0f,
+                                       sinf(ped->heading));
+        mge_vec3 back = mge_vec3_scale(fwd, -1.0f);
+        mge_vec3 up = mge_vec3_make(0.0f, 1.0f, 0.0f);
+        if (!box_visible(ped->x, 0.9f, ped->z, 1.0f, 1.0f, 1.0f)) {
+            continue;
         }
-        along -= span * 0.5f;
-        if (i & 1) {
-            x = lane;
-            z = along;
-        } else {
-            x = along;
-            z = lane;
+        for (side = -1; side <= 1; side += 2) {
+            mge_vec3 hip = mge_vec3_make(
+                ped->x + right.x * side * 0.11f, 0.78f,
+                ped->z + right.z * side * 0.11f);
+            float swing = 0.45f * sinf(ped->phase +
+                                       (side < 0 ? 0.0f : 3.14159265f));
+            emit_limb(batch, vp, cam_pos, hip, right, fwd, swing,
+                      0.76f, 0.09f, 50, 55, 80);
         }
-        /* corpo + cabeca */
-        emit_box(batch, vp, cam_pos, x, 0.0f, z, 0.28f, 1.25f,
-                 col[0], col[1], col[2]);
-        emit_box(batch, vp, cam_pos, x, 1.25f, z, 0.2f, 0.45f,
-                 232, 190, 160);
+        emit_oriented_box(batch, vp, cam_pos,
+                          mge_vec3_make(ped->x, 1.10f, ped->z),
+                          right, up, back, 0.27f, 0.35f, 0.17f,
+                          col[0], col[1], col[2]);
+        emit_oriented_box(batch, vp, cam_pos,
+                          mge_vec3_make(ped->x, 1.62f, ped->z),
+                          right, up, back, 0.17f, 0.17f, 0.17f,
+                          232, 190, 160);
     }
-    /* Veiculo: circuito retangular ao redor da praca. */
-    {
-        float perimeter = 2.0f * (64.0f + 48.0f);
-        float d = fmodf(t * 9.0f, perimeter);
-        float x, z, heading;
-        if (d < 64.0f) {
-            x = -32.0f + d; z = -24.0f; heading = 0.0f;
-        } else if (d < 64.0f + 48.0f) {
-            x = 32.0f; z = -24.0f + (d - 64.0f); heading = 1.0f;
-        } else if (d < 128.0f + 48.0f) {
-            x = 32.0f - (d - 112.0f); z = 24.0f; heading = 0.0f;
-        } else {
-            x = -32.0f; z = 24.0f - (d - 176.0f); heading = 1.0f;
+}
+
+/* Circuito retangular original ao redor da praca, agora com
+ * heading de verdade por trecho (convencao: 0 olha -Z). */
+static void vehicle_circuit_pose(float d, float *x, float *z,
+                                 float *heading)
+{
+    float perimeter = 2.0f * (64.0f + 48.0f);
+    d = fmodf(d, perimeter);
+    if (d < 0.0f) {
+        d += perimeter;
+    }
+    if (d < 64.0f) {
+        *x = -32.0f + d; *z = -24.0f; *heading = 1.5707963f;
+    } else if (d < 112.0f) {
+        *x = 32.0f; *z = -24.0f + (d - 64.0f); *heading = 3.14159265f;
+    } else if (d < 176.0f) {
+        *x = 32.0f - (d - 112.0f); *z = 24.0f; *heading = -1.5707963f;
+    } else {
+        *x = -32.0f; *z = 24.0f - (d - 176.0f); *heading = 0.0f;
+    }
+}
+
+static void vehicle_init_state(void)
+{
+    float x, z, heading;
+    vehicle_circuit_pose(0.0f, &x, &z, &heading);
+    mge_vehicle_init(&vehicle, mge_vec3_make(x, 0.0f, z), heading);
+}
+
+/* Sem jogador e nunca dirigido: segue o circuito a 9 m/s, com a
+ * velocidade coerente para a entrada do jogador nao dar tranco.
+ * Dirigido ou ja dirigido uma vez: nao mexe (fica onde parou). */
+static void vehicle_update_circuit(float dt)
+{
+    float x, z, heading;
+    if (vehicle_driving || vehicle_ever_driven) {
+        return;
+    }
+    vehicle_circuit_dist += 9.0f * dt;
+    vehicle_circuit_pose(vehicle_circuit_dist, &x, &z, &heading);
+    vehicle.position = mge_vec3_make(x, 0.0f, z);
+    vehicle.heading = heading;
+    vehicle.velocity = mge_vec3_scale(mge_vehicle_forward(&vehicle),
+                                      9.0f);
+}
+
+static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
+                         mge_vec3 cam_pos)
+{
+    mge_vec3 fwd = mge_vehicle_forward(&vehicle);
+    mge_vec3 right = mge_vehicle_right(&vehicle);
+    mge_vec3 back = mge_vec3_scale(fwd, -1.0f);
+    mge_vec3 up = mge_vec3_make(0.0f, 1.0f, 0.0f);
+    mge_vec3 base = vehicle.position;
+    int sx, sz;
+    if (!box_visible(base.x, 0.7f, base.z, 2.6f, 1.0f, 2.6f)) {
+        return;
+    }
+    /* Carroceria + cabine orientadas pelo heading. */
+    emit_oriented_box(batch, vp, cam_pos,
+                      mge_vec3_make(base.x, 0.55f, base.z),
+                      right, up, back, 0.95f, 0.35f, 2.0f,
+                      200, 60, 60);
+    emit_oriented_box(batch, vp, cam_pos,
+                      mge_vec3_add(mge_vec3_make(base.x, 1.15f, base.z),
+                                    mge_vec3_scale(back, 0.2f)),
+                      right, up, back, 0.80f, 0.32f, 1.0f,
+                      40, 50, 70);
+    /* Rodas nos quatro cantos. */
+    for (sz = -1; sz <= 1; sz += 2) {
+        for (sx = -1; sx <= 1; sx += 2) {
+            mge_vec3 wheel = base;
+            wheel = mge_vec3_add(wheel,
+                                 mge_vec3_scale(right, sx * 0.95f));
+            wheel = mge_vec3_add(wheel,
+                                 mge_vec3_scale(fwd, sz * 1.35f));
+            wheel.y = 0.35f;
+            emit_oriented_box(batch, vp, cam_pos, wheel,
+                              right, up, back, 0.18f, 0.35f, 0.35f,
+                              25, 25, 30);
         }
-        (void)heading;
-        emit_box(batch, vp, cam_pos, x, 0.25f, z, 1.0f, 0.75f,
-                 200, 60, 60);
-        emit_box(batch, vp, cam_pos, x, 1.0f, z, 0.8f, 0.6f,
-                 40, 50, 70);
+    }
+    /* Farois na frente, lanternas atras. */
+    for (sx = -1; sx <= 1; sx += 2) {
+        mge_vec3 lamp = mge_vec3_add(
+            mge_vec3_add(base, mge_vec3_scale(right, sx * 0.6f)),
+            mge_vec3_scale(fwd, 2.02f));
+        lamp.y = 0.65f;
+        emit_oriented_box(batch, vp, cam_pos, lamp,
+                          right, up, back, 0.22f, 0.12f, 0.05f,
+                          255, 240, 170);
+        lamp = mge_vec3_add(
+            mge_vec3_add(base, mge_vec3_scale(right, sx * 0.6f)),
+            mge_vec3_scale(back, 2.02f));
+        lamp.y = 0.65f;
+        emit_oriented_box(batch, vp, cam_pos, lamp,
+                          right, up, back, 0.22f, 0.12f, 0.05f,
+                          220, 40, 40);
+    }
+}
+
+/* Personagem procedural articulado andando em circulo na praca
+ * (raio 7,5 m, dentro da area livre de predios). Balanco por
+ * seno: pernas em oposicao de fase, bracos contrarios as pernas
+ * do mesmo lado, joelho dobrando no avanco, cotovelo dobrado e
+ * um leve sobe-e-desce do quadril. Heading = tangente do giro. */
+static void emit_character(batch_t *batch, const mge_mat4 *vp,
+                           mge_vec3 cam_pos, float t)
+{
+    float radius = 7.5f, speed = 1.6f;
+    float ang = t * speed / radius;
+    float x = sinf(ang) * radius;
+    float z = cosf(ang) * radius;
+    float vx = cosf(ang), vz = -sinf(ang);
+    float heading = atan2f(vx, -vz);
+    mge_vec3 fwd = mge_vec3_make(sinf(heading), 0.0f, -cosf(heading));
+    mge_vec3 right = mge_vec3_make(cosf(heading), 0.0f, sinf(heading));
+    mge_vec3 up = mge_vec3_make(0.0f, 1.0f, 0.0f);
+    float phase = t * speed * 4.6f;
+    float hip_y = 0.92f + 0.035f * fabsf(cosf(phase));
+    float lean = 0.08f;
+    mge_vec3 hip = mge_vec3_make(x, hip_y, z);
+    mge_vec3 torso_up = mge_vec3_add(
+        mge_vec3_scale(up, cosf(lean)),
+        mge_vec3_scale(fwd, sinf(lean)));
+    mge_vec3 torso_back = mge_vec3_cross(right, torso_up);
+    mge_vec3 head;
+    int side;
+    if (!box_visible(x, 0.95f, z, 1.2f, 1.1f, 1.2f)) {
+        return;
+    }
+    /* Quadril + tronco inclinado + cabeca + bone. */
+    emit_oriented_box(batch, vp, cam_pos, hip, right, up,
+                      mge_vec3_scale(fwd, -1.0f),
+                      0.19f, 0.11f, 0.13f, 40, 60, 120);
+    emit_oriented_box(batch, vp, cam_pos,
+                      mge_vec3_add(hip, mge_vec3_scale(torso_up, 0.30f)),
+                      right, torso_up, torso_back,
+                      0.21f, 0.30f, 0.13f, 230, 120, 40);
+    head = mge_vec3_add(hip, mge_vec3_scale(torso_up, 0.74f));
+    emit_oriented_box(batch, vp, cam_pos, head,
+                      right, torso_up, torso_back,
+                      0.14f, 0.16f, 0.14f, 232, 190, 160);
+    emit_oriented_box(batch, vp, cam_pos,
+                      mge_vec3_add(
+                          mge_vec3_add(head,
+                                       mge_vec3_scale(torso_up, 0.15f)),
+                          mge_vec3_scale(fwd, 0.05f)),
+                      right, torso_up, torso_back,
+                      0.16f, 0.05f, 0.19f, 200, 40, 40);
+    for (side = -1; side <= 1; side += 2) {
+        float leg_phase = phase + (side < 0 ? 0.0f : 3.14159265f);
+        float thigh_angle = 0.65f * sinf(leg_phase);
+        float bend = 0.20f + 0.70f *
+            (sinf(leg_phase - 1.2f) > 0.0f ? sinf(leg_phase - 1.2f)
+                                           : 0.0f);
+        float arm_angle = -0.55f * sinf(leg_phase);
+        mge_vec3 hip_pivot = mge_vec3_make(
+            x + right.x * side * 0.11f, hip_y - 0.05f,
+            z + right.z * side * 0.11f);
+        mge_vec3 knee, ankle, shoulder, elbow, shoe;
+        /* Coxa + canela + tenis. */
+        knee = emit_limb(batch, vp, cam_pos, hip_pivot, right, fwd,
+                         thigh_angle, 0.42f, 0.085f, 40, 60, 120);
+        ankle = emit_limb(batch, vp, cam_pos, knee, right, fwd,
+                          thigh_angle - bend, 0.42f, 0.07f,
+                          35, 50, 105);
+        shoe = mge_vec3_add(ankle, mge_vec3_scale(fwd, 0.07f));
+        shoe.y = shoe.y - 0.04f > 0.05f ? shoe.y - 0.04f : 0.05f;
+        emit_oriented_box(batch, vp, cam_pos, shoe, right, up,
+                          mge_vec3_scale(fwd, -1.0f),
+                          0.08f, 0.05f, 0.16f, 240, 240, 240);
+        /* Braco (manga) + antebraco, contrario a perna do lado. */
+        shoulder = mge_vec3_add(
+            mge_vec3_add(hip, mge_vec3_scale(torso_up, 0.52f)),
+            mge_vec3_scale(right, side * 0.27f));
+        elbow = emit_limb(batch, vp, cam_pos, shoulder, right, fwd,
+                          arm_angle, 0.30f, 0.065f, 200, 100, 35);
+        emit_limb(batch, vp, cam_pos, elbow, right, fwd,
+                  arm_angle + 0.55f + 0.15f * sinf(leg_phase),
+                  0.28f, 0.055f, 232, 190, 160);
     }
 }
 
@@ -675,6 +1148,12 @@ static void emit_world(batch_t *batch, const mge_mat4 *vp,
                                      &bx, &bz, &half, &height)) {
                     continue; /* praca livre para o cubo */
                 }
+                if (!box_visible(bx, height * 0.5f, bz,
+                                 half, height * 0.5f, half)) {
+                    frustum_cull_count++;
+                    continue; /* fora do frustum: nem desenha */
+                }
+                frustum_draw_count++;
                 emit_box(batch, vp, cam_pos, bx, 0.0f, bz, half, height,
                          col[0], col[1], col[2]);
             }
@@ -1018,6 +1497,71 @@ static void draw_text(sprite_batch *batch, float x, float y, int scale,
     }
 }
 
+/* ---- Boot com estagios visiveis (nunca tela preta muda) ----
+ * Prova real 2026-12-30: a ISO deu boot no ARMSX2 e ficou tela
+ * preta total. Antes de cada passo arriscado do boot desenhamos
+ * esta tela e apresentamos de verdade (finish + vsync + flip do
+ * framebuffer exibido). Se travar, a ultima etapa fica na tela
+ * para fotografar. Chunk e audio sairam do caminho critico:
+ * rodam depois do primeiro frame da cena, tambem com estagio. */
+static void boot_stage(const char *stage, int step)
+{
+    static packet_t *boot_packet = NULL;
+    prim_t prim_sprite;
+    color_t prim_color;
+    sprite_batch sprites;
+    qword_t *q;
+    char line[48];
+
+    if (boot_packet == NULL) {
+        boot_packet = packet_init(1024, PACKET_NORMAL);
+        if (boot_packet == NULL) {
+            return;
+        }
+    }
+    prim_sprite.type = PRIM_SPRITE;
+    prim_sprite.shading = PRIM_SHADE_FLAT;
+    prim_sprite.mapping = DRAW_DISABLE;
+    prim_sprite.fogging = DRAW_DISABLE;
+    prim_sprite.blending = DRAW_DISABLE;
+    prim_sprite.antialiasing = DRAW_DISABLE;
+    prim_sprite.mapping_type = PRIM_MAP_ST;
+    prim_sprite.colorfix = PRIM_UNFIXED;
+    prim_color.r = 0x80;
+    prim_color.g = 0x80;
+    prim_color.b = 0x80;
+    prim_color.a = 0x80;
+    prim_color.q = 1.0f;
+
+    q = boot_packet->data;
+    q = draw_setup_environment(q, 0, &frame[0], &zbuffer);
+    q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+    q = draw_disable_tests(q, 0, &zbuffer);
+    q = draw_clear(q, 0, GS_OX, GS_OY, SCREEN_W, SCREEN_H,
+                   16, 32 + step * 16, 96);
+    q = draw_prim_start(q, 0, &prim_sprite, &prim_color);
+    sprites.slots = (unsigned long long *)q;
+    sprites.count = 0;
+    sprites.limit = 1800;
+    draw_text(&sprites, 56, 120, 4, 255, 255, 255, "MGEPS2 BOOT");
+    draw_text(&sprites, 56, 180, 3, 255, 220, 80, stage);
+    snprintf(line, sizeof(line), "ETAPA %d DE 8", step);
+    draw_text(&sprites, 56, 230, 2, 160, 220, 255, line);
+    draw_text(&sprites, 56, 270, 2, 255, 160, 160,
+              "SE TRAVAR FOTOGRAFE ESTA TELA");
+    q += (sprites.count + 1) / 2;
+    q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
+    q = draw_enable_tests(q, 0, &zbuffer);
+    q = draw_finish(q);
+    dma_wait_fast();
+    dma_channel_send_normal(DMA_CHANNEL_GIF, boot_packet->data,
+                            q - boot_packet->data, 0, 0);
+    draw_wait_finish();
+    graph_wait_vsync();
+    graph_set_framebuffer_filtered(frame[0].address, SCREEN_W,
+                                   GS_PSM_32, 0, 0);
+}
+
 static float ticks_to_ms(u32 delta)
 {
     return (float)delta / 147456.0f; /* COP0 count: busclk */
@@ -1041,22 +1585,38 @@ int main(void)
     u32 last_ticks, fps_ticks;
     int fps_frames = 0;
     float fps = 0.0f, work_ms = 0.0f, elapsed = 0.0f;
+    float drive_throttle = 0.0f, drive_steer = 0.0f;
+    float drive_acc = 0.0f;      /* acumulador do passo fixo */
+    float chase_height = 4.5f;   /* altura da camera chase */
+    float look_offset = 0.0f;    /* desvio do olhar dirigindo */
+    long frame_count = 0;
+    int deferred_done = 0; /* chunk+audio apos o 1o frame */
 
+    /* RPC do IOP antes de qualquer SifLoadModule (PAD/audio):
+     * sem isso, carregar modulo pode travar dependendo do loader. */
+    SifInitRpc(0);
     dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
     dma_channel_fast_waits(DMA_CHANNEL_GIF);
     dma_channel_initialize(DMA_CHANNEL_VIF1, NULL, 0);
     dma_channel_fast_waits(DMA_CHANNEL_VIF1);
 
     init_gs();
+    boot_stage("GS OK", 1);
+    boot_stage("TEXTURA", 2);
     upload_texture();
+    boot_stage("PAD", 3);
     init_pad();
+    boot_stage("VU1", 4);
     vu1_upload_program();
-    try_load_chunk_file();
-    audio_init_best_effort();
+    boot_stage("CENA", 5);
+    /* CHUNK (6) e AUDIO (7) foram adiados para depois do
+     * primeiro frame da cena: ver deferred_done no loop. */
     mge_mesh_make_cube(&cube, 2.0f);
     mge_mesh_make_cylinder(&tower, 2.2f, 14.0f, 12, 190, 190, 210);
     mge_stream_init(&stream_queue);
     mge_profiler_init(&profiler);
+    vehicle_init_state();
+    peds_init();
     mge_hud_layout_compute(SCREEN_W, SCREEN_H, &hud);
 
     grid.chunk_size = CHUNK_SIZE;
@@ -1095,7 +1655,19 @@ int main(void)
     fps_ticks = last_ticks;
 
     for (;;) {
-        u32 frame_start = cpu_ticks();
+        u32 frame_start;
+        if (frame_count == 1 && !deferred_done) {
+            /* Cena ja apresentou 1 frame: agora sim os passos
+             * arriscados fora do caminho critico, com estagio
+             * visivel antes de cada um. */
+            boot_stage("CHUNK", 6);
+            try_load_chunk_file();
+            boot_stage("AUDIO", 7);
+            audio_init_best_effort();
+            boot_stage("PRONTO", 8);
+            deferred_done = 1;
+        }
+        frame_start = cpu_ticks();
         float dt = ticks_to_ms(frame_start - last_ticks) / 1000.0f;
         qword_t *q;
         mge_camera cam;
@@ -1118,6 +1690,8 @@ int main(void)
         }
 
         velocity = mge_vec3_make(0.0f, 0.0f, 0.0f);
+        drive_throttle = 0.0f;
+        drive_steer = 0.0f;
         if (pad_ready && padGetState(0, 0) == PAD_STATE_STABLE) {
             struct padButtonStatus buttons;
             if (padRead(0, 0, &buttons) != 0) {
@@ -1134,21 +1708,65 @@ int main(void)
                 if (rx > -0.2f && rx < 0.2f) rx = 0.0f;
                 if (ry > -0.2f && ry < 0.2f) ry = 0.0f;
 
-                yaw += rx * 1.8f * dt;
-                pitch -= ry * 1.2f * dt;
-                if (pitch > 1.2f) pitch = 1.2f;
-                if (pitch < -1.2f) pitch = -1.2f;
+                if (vehicle_driving) {
+                    /* Dirigindo: esquerdo acelera/freia e vira,
+                     * direito desvia o olhar (recentraliza sozinho),
+                     * L1/R1 ajustam a altura da camera chase. */
+                    drive_throttle = -ly;
+                    drive_steer = lx;
+                    look_offset += rx * 1.8f * dt;
+                    if (look_offset > 2.5f) look_offset = 2.5f;
+                    if (look_offset < -2.5f) look_offset = -2.5f;
+                    pitch -= ry * 1.2f * dt;
+                    if (pitch > 0.3f) pitch = 0.3f;
+                    if (pitch < -0.6f) pitch = -0.6f;
+                    if (pressed & PAD_R1) chase_height += 4.0f * dt;
+                    if (pressed & PAD_L1) chase_height -= 4.0f * dt;
+                    if (chase_height > 9.0f) chase_height = 9.0f;
+                    if (chase_height < 2.0f) chase_height = 2.0f;
+                } else {
+                    yaw += rx * 1.8f * dt;
+                    pitch -= ry * 1.2f * dt;
+                    if (pitch > 1.2f) pitch = 1.2f;
+                    if (pitch < -1.2f) pitch = -1.2f;
 
-                forward = mge_vec3_make(sinf(yaw), 0.0f, -cosf(yaw));
-                right = mge_vec3_make(cosf(yaw), 0.0f, sinf(yaw));
-                velocity = mge_vec3_add(
-                    mge_vec3_scale(forward, -ly * 12.0f),
-                    mge_vec3_scale(right, lx * 12.0f));
-                if (pressed & PAD_R1) velocity.y += 6.0f;
-                if (pressed & PAD_L1) velocity.y -= 6.0f;
+                    forward = mge_vec3_make(sinf(yaw), 0.0f, -cosf(yaw));
+                    right = mge_vec3_make(cosf(yaw), 0.0f, sinf(yaw));
+                    velocity = mge_vec3_add(
+                        mge_vec3_scale(forward, -ly * 12.0f),
+                        mge_vec3_scale(right, lx * 12.0f));
+                    if (pressed & PAD_R1) velocity.y += 6.0f;
+                    if (pressed & PAD_L1) velocity.y -= 6.0f;
+                }
 
                 if (edge & PAD_TRIANGLE) {
-                    speed = (speed == 0.0f) ? 0.02f : 0.0f;
+                    float vdx = cam_pos.x - vehicle.position.x;
+                    float vdz = cam_pos.z - vehicle.position.z;
+                    if (vehicle_driving) {
+                        /* Sai ao lado do veiculo; ele fica parado
+                         * onde parou (sem voltar ao circuito). */
+                        mge_vec3 vright = mge_vehicle_right(&vehicle);
+                        vehicle_driving = 0;
+                        drive_throttle = 0.0f;
+                        drive_steer = 0.0f;
+                        vehicle.velocity =
+                            mge_vec3_make(0.0f, 0.0f, 0.0f);
+                        cam_pos = mge_vec3_make(
+                            vehicle.position.x + vright.x * 3.2f, 1.8f,
+                            vehicle.position.z + vright.z * 3.2f);
+                        yaw = vehicle.heading;
+                        pitch = -0.08f;
+                    } else if (vdx * vdx + vdz * vdz < 6.0f * 6.0f) {
+                        /* Entra: mantem a velocidade atual (no
+                         * circuito sao 9 m/s; freie com o esquerdo
+                         * para baixo se quiser parar). */
+                        vehicle_driving = 1;
+                        vehicle_ever_driven = 1;
+                        look_offset = 0.0f;
+                        pitch = -0.18f;
+                    } else {
+                        speed = (speed == 0.0f) ? 0.02f : 0.0f;
+                    }
                 }
                 if (edge & PAD_CROSS) {
                     save_to_memory_card(angle_y);
@@ -1159,7 +1777,7 @@ int main(void)
                 if (edge & PAD_SQUARE) {
                     vu_enabled = !vu_enabled;
                 }
-                if (edge & PAD_START) {
+                if ((edge & PAD_START) && !vehicle_driving) {
                     cam_pos = mge_vec3_make(0.0f, 3.0f, 14.0f);
                     yaw = 0.0f;
                     pitch = -0.08f;
@@ -1170,17 +1788,72 @@ int main(void)
                 prev_btns = buttons.btns;
             }
         }
-        cam_pos = mge_vec3_add(cam_pos, mge_vec3_scale(velocity, dt));
-        if (cam_pos.y < 1.0f) cam_pos.y = 1.0f;
-        if (cam_pos.y > 30.0f) cam_pos.y = 30.0f;
-        if (cam_pos.x > 200.0f) cam_pos.x = 200.0f;
-        if (cam_pos.x < -200.0f) cam_pos.x = -200.0f;
-        if (cam_pos.z > 200.0f) cam_pos.z = 200.0f;
-        if (cam_pos.z < -200.0f) cam_pos.z = -200.0f;
-
         elapsed += dt;
-        collide_camera(&grid, &cam_pos);
+        if (vehicle_driving) {
+            /* Passo fixo de 1/60 do nucleo, quantos couberem no
+             * dt do frame (teto de 4 para nao espiralar). */
+            mge_vehicle_input vin;
+            mge_vec3 push, fwd, desired;
+            float k;
+            int guard = 0;
+            vin.throttle = drive_throttle;
+            vin.brake = 0.0f;
+            vin.steer = drive_steer;
+            vin.handbrake = 0;
+            drive_acc += dt;
+            while (drive_acc >= MGE_VEHICLE_FIXED_DT && guard < 4) {
+                mge_vehicle_step(&vehicle, vin, MGE_VEHICLE_FIXED_DT);
+                drive_acc -= MGE_VEHICLE_FIXED_DT;
+                guard++;
+            }
+            if (guard == 4) {
+                drive_acc = 0.0f;
+            }
+            if (vehicle.position.x > 190.0f) vehicle.position.x = 190.0f;
+            if (vehicle.position.x < -190.0f) vehicle.position.x = -190.0f;
+            if (vehicle.position.z > 190.0f) vehicle.position.z = 190.0f;
+            if (vehicle.position.z < -190.0f) vehicle.position.z = -190.0f;
+            /* Predios: mesma fonte deterministica, sem atravessar;
+             * a componente da velocidade contra a parede morre. */
+            if (collide_xz(&grid, &vehicle.position, 1.25f, 0, &push)) {
+                float plen = sqrtf(push.x * push.x + push.z * push.z);
+                if (plen > 0.001f) {
+                    float nx = push.x / plen, nz = push.z / plen;
+                    float vn = vehicle.velocity.x * nx +
+                               vehicle.velocity.z * nz;
+                    if (vn < 0.0f) {
+                        vehicle.velocity.x -= nx * vn;
+                        vehicle.velocity.z -= nz * vn;
+                    }
+                }
+            }
+            /* Camera chase suave atras do veiculo. */
+            fwd = mge_vehicle_forward(&vehicle);
+            desired = mge_vec3_make(
+                vehicle.position.x - fwd.x * 9.5f, chase_height,
+                vehicle.position.z - fwd.z * 9.5f);
+            k = dt * 4.0f;
+            if (k > 1.0f) k = 1.0f;
+            cam_pos = mge_vec3_add(
+                cam_pos,
+                mge_vec3_scale(mge_vec3_sub(desired, cam_pos), k));
+            yaw = vehicle.heading + look_offset;
+            look_offset *= 1.0f - (dt * 0.8f > 1.0f ? 1.0f : dt * 0.8f);
+            velocity = vehicle.velocity;
+        } else {
+            vehicle_update_circuit(dt);
+            cam_pos = mge_vec3_add(cam_pos,
+                                   mge_vec3_scale(velocity, dt));
+            if (cam_pos.y < 1.0f) cam_pos.y = 1.0f;
+            if (cam_pos.y > 30.0f) cam_pos.y = 30.0f;
+            if (cam_pos.x > 200.0f) cam_pos.x = 200.0f;
+            if (cam_pos.x < -200.0f) cam_pos.x = -200.0f;
+            if (cam_pos.z > 200.0f) cam_pos.z = 200.0f;
+            if (cam_pos.z < -200.0f) cam_pos.z = -200.0f;
+            collide_camera(&grid, &cam_pos);
+        }
         streaming_update(&grid, cam_pos, velocity);
+        update_pedestrians(&grid, dt);
 
         cam.position = cam_pos;
         cam.target = mge_vec3_make(
@@ -1192,6 +1865,9 @@ int main(void)
         cam.near_z = 0.1f;
         cam.far_z = 120.0f;
         mge_camera_view_projection(&cam, &vp);
+        mge_frustum_from_view_projection(&vp, frustum_planes);
+        frustum_draw_count = 0;
+        frustum_cull_count = 0;
 
         translate = mge_mat4_identity();
         translate.m[12] = 0.0f;
@@ -1229,7 +1905,9 @@ int main(void)
         if (batch.limit > 9000) batch.limit = 9000; /* reserva p/ texturizado */
         batch.textured = 0;
         emit_world(&batch, &vp, &grid, cam_pos);
-        emit_entities(&batch, &vp, cam_pos, elapsed);
+        emit_pedestrians(&batch, &vp, cam_pos);
+        emit_vehicle(&batch, &vp, cam_pos);
+        emit_character(&batch, &vp, cam_pos, elapsed);
         q += (batch.count + 1) / 2;
         q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
 
@@ -1245,9 +1923,12 @@ int main(void)
             tower_model.m[12] = 10.0f;
             tower_model.m[13] = 7.0f;
             tower_model.m[14] = -10.0f;
-            cpu_draw_mesh(&batch, &tower, &vp, &tower_model, cam_pos);
+            if (box_visible(10.0f, 7.0f, -10.0f, 2.4f, 7.2f, 2.4f)) {
+                cpu_draw_mesh(&batch, &tower, &vp, &tower_model,
+                              cam_pos);
+            }
         }
-        if (!vu_ready || !vu_enabled) {
+        if (!vu_ready || !vu_enabled || frame_count <= 60) {
             cpu_draw_mesh(&batch, &cube, &vp, &model, cam_pos);
             vu_used = 0;
         }
@@ -1265,7 +1946,7 @@ int main(void)
         /* Cubo pelo VU1 (com fallback CPU se ele recusar). */
         t0 = cpu_ticks();
         vu_used = 0;
-        if (vu_ready && vu_enabled) {
+        if (vu_ready && vu_enabled && frame_count > 60) {
             if (vu1_draw_cube(&cube, &mvp, &model, cam_pos)) {
                 vu_used = 1;
             } else {
@@ -1312,7 +1993,7 @@ int main(void)
             sprites.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 256;
             if (sprites.limit > BATCH_MAX_SLOTS) sprites.limit = BATCH_MAX_SLOTS;
 
-            sprite_rect(&sprites, 6, 6, 336, 58, 8, 10, 18);
+            sprite_rect(&sprites, 6, 6, 336, 76, 8, 10, 18);
             snprintf(line, sizeof(line), "FPS %d MS %.1f",
                      (int)(fps + 0.5f), work_ms);
             draw_text(&sprites, 12, 10, 2, 120, 255, 140, line);
@@ -1325,10 +2006,14 @@ int main(void)
             snprintf(line, sizeof(line), "POS %d %d LOAD %d",
                      (int)cam_pos.x, (int)cam_pos.z, loaded_count);
             draw_text(&sprites, 12, 42, 2, 160, 200, 255, line);
+            snprintf(line, sizeof(line), "DRAW %d CULL %d %s",
+                     frustum_draw_count, frustum_cull_count,
+                     vehicle_driving ? "CARRO" : "PE");
+            draw_text(&sprites, 12, 58, 2, 255, 160, 220, line);
 
             /* Barra de orcamento de frame (layout do nucleo). */
             bar_area.x = 6;
-            bar_area.y = 68;
+            bar_area.y = 86;
             bar_area.w = 336;
             bar_area.h = 8;
             mge_hud_bar_rects(bar_area,
@@ -1389,6 +2074,7 @@ int main(void)
         graph_set_framebuffer_filtered(frame[current].address, SCREEN_W,
                                        GS_PSM_32, 0, 0);
         current ^= 1;
+        frame_count++;
 
         angle_y += speed;
         if (angle_y > 6.2831853f) {
