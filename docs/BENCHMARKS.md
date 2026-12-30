@@ -110,3 +110,15 @@ de volta a 0,54 ms. Demais linhas dentro do ruido registrado
 mixer 10,67 ms); transform+fog 16,86-18,08 ms com maquina
 carregada (codigo do caminho medido nao mudou de forma
 relevante; clipping novo nao entra nesse bench).
+
+## 2026-12-30 — rodada vu1_ref/clip/cmdlist/stream_long/fmv_ipu
+
+Nenhum caminho quente medido mudou (modulos novos ligados ao
+link); linhas dentro do ruido de maquina carregada: arena
+0,57 ms, astar 20,25 ms, render queue 18,46 ms (9 batches),
+stream 12,09 ms, mixer 11,01 ms, transform+fog 18,78-20,48 ms
+(ruido; codigo nao mudou). Numeros novos dos testes: VU1-ref x
+CPU erro maximo x/y 0 px, z 3 contagens em 5.187 vertices;
+streaming longo 540 s/9,12 km sem miss/stall pos-warmup a
+12-24 m/s (penhasco medido 72 m/s, teoria 69,8 m/s); FMV/IPU
+720x480@30 sync exato 60 s sem drop.
