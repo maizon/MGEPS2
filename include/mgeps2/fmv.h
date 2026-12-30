@@ -25,8 +25,8 @@
  * para decidir o que mostrar. Se a decodificacao falhar no alvo, ela
  * chama mge_fmv_fail() e o player cai em MGE_FMV_ERROR.
  *
- * Orcamento de referencia: o dono roda via SMB, com vazao sustentada
- * honesta de ~2,5 a 3 MB/s (ver perfil SMB em chunk_io.h). Por isso a
+ * Orcamento de referencia: o dono roda a ISO via OPL (disco), com vazao sustentada
+ * honesta de ~2,5 a 3 MB/s (ver perfil DISCO em chunk_io.h). Por isso a
  * selecao de faixa nunca usa o orcamento inteiro: reserva uma margem
  * (padrao 20%) para variacao da rede e para o resto do jogo.
  */
@@ -102,7 +102,7 @@ int mge_fmv_select_track(const mge_fmv_track *tracks, int track_count,
 /*
  * Escada de faixas padrao da engine, da melhor para a pior. Serve de
  * ponto de partida para codificar cutscenes e para a selecao acima:
- * em SMB cabe a primeira com folga; em USB a selecao desce a escada.
+ * em DISCO cabe a primeira com folga; em USB a selecao desce a escada.
  */
 int mge_fmv_default_track_count(void);
 const mge_fmv_track *mge_fmv_default_track(int index);

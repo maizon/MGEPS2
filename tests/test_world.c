@@ -113,9 +113,9 @@ int main(void)
     }
     assert(fabsf(mge_entity_get(&entities, npc)->position.x - 2.0f) < 0.01f);
 
-    /* Streaming: chunk de 59848 bytes via SMB termina em poucos ticks. */
-    assert(mge_media_profile_get(MGE_MEDIA_SMB) != NULL);
-    assert(mge_chunk_read_start(&job, MGE_MEDIA_SMB, 0, 0, 59848u));
+    /* Streaming: chunk de 59848 bytes via DISCO termina em poucos ticks. */
+    assert(mge_media_profile_get(MGE_MEDIA_DISC) != NULL);
+    assert(mge_chunk_read_start(&job, MGE_MEDIA_DISC, 0, 0, 59848u));
     frame = 0;
     while (mge_chunk_read_tick(&job) == MGE_CHUNK_READ_READING) {
         frame++;

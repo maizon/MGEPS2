@@ -6,8 +6,8 @@ Sem prova, não conta. É a regra ECC da casa.
 
 | Sistema | Peso | Pontos | Estado em 2026-12-30 | Prova que falta |
 | --- | ---: | ---: | --- | --- |
-| Renderer GS/VU1 (DMA, texturas, fog, luz) | 20 | 17,0 | ELF double buffer, cubo texturizado, VU1 ligado ao ELF (fallback CPU, só compilando), batching por material/textura + cull por distância + transparentes longe→perto testados, malha genérica (caixa/cilindro) e transform+fog por vértice testados, mundo procedural com pedestres/veículo/torre no ELF, partículas/dia-noite/cache de textura, frustum culling por prédio com contador DRAW/CULL no ELF, boot com estágios visíveis; log ARMSX2 2026-12-30: ELF executando a 59,3 fps no alvo (EE 68%, GS 8%, VU 0%) mas tela preta = apresentação, não trava; correção diagnóstica 640×448 + etapas coloridas tela cheia (vermelho 2 s) aguardando foto; texquant (median-cut 4bpp/8bpp, 52 checks) e visgrid (oclusão conservadora, 262 checks, cidade 100 prédios: desenha 3) testados e ligados ao ELF; leitor .mgtx C (499 checks + cruzada C×Python) com textura 4bpp via CLUT no ELF (fallback RGBA), clipping near/far ligado no emissor, RGBAQ VU1 corrigido (float→inteiro), variantes mínimas de apresentação 640x512/32 e 512x448/16+depth24 aguardando foto; modelo de referência VU1 em C comparado ao CPU no host (31.566 checks, erro x/y 0 px, z 3 contagens — equivalência numérica, não prova no alvo), clipping genérico Sutherland-Hodgman + command lists duplas com troca só no vblank testados (268 checks, ainda não ligados aos emissores/DMA do ELF) | VU1 executando no PCSX2/PS2, fps medido |
-| Streaming de mundo (chunks, LOD, mídia) | 15 | 8,5 | Formato .mgck + checksum, perfis USB/SMB/HDD (SMB honesto: 2,75 MiB/s, raio 110 m), cache LRU com pinned + prefetch preditivo + scheduler por frame testados (simulação 200 chunks: misses após warmup 1330→0), leitura de chunk no ELF (host:/mass:), lógica FMV no orçamento SMB; simulação longa 540 s/9,12 km sem miss/stall pós-warmup a 12-24 m/s, penhasco medido a 72 m/s (teoria 69,8), teleporte recupera em 4,8 s; modelo executável FMV/IPU (orçamento/estados, não decoder) 720x480@30 sync exato 60 s | Leitura real no alvo via SMB sem travar o frame |
+| Renderer GS/VU1 (DMA, texturas, fog, luz) | 20 | 17,5 | ELF double buffer, cubo texturizado, VU1 ligado ao ELF (fallback CPU, só compilando), batching por material/textura + cull por distância + transparentes longe→perto testados, malha genérica (caixa/cilindro) e transform+fog por vértice testados, mundo procedural com pedestres/veículo/torre no ELF, partículas/dia-noite/cache de textura, frustum culling por prédio com contador DRAW/CULL no ELF, boot com estágios visíveis; log ARMSX2 2026-12-30: ELF executando a 59,3 fps no alvo (EE 68%, GS 8%, VU 0%) mas tela preta = apresentação, não trava; correção diagnóstica 640×448 + etapas coloridas tela cheia (vermelho 2 s) aguardando foto; texquant (median-cut 4bpp/8bpp, 52 checks) e visgrid (oclusão conservadora, 262 checks, cidade 100 prédios: desenha 3) testados e ligados ao ELF; leitor .mgtx C (499 checks + cruzada C×Python) com textura 4bpp via CLUT no ELF (fallback RGBA), clipping near/far ligado no emissor, RGBAQ VU1 corrigido (float→inteiro), variantes mínimas de apresentação 640x512/32 e 512x448/16+depth24 aguardando foto; modelo de referência VU1 em C comparado ao CPU no host (31.566 checks, erro x/y 0 px, z 3 contagens — equivalência numérica, não prova no alvo), clipping genérico Sutherland-Hodgman + command lists duplas com troca só no vblank testados (268 checks, ainda não ligados aos emissores/DMA do ELF) | VU1 executando no PCSX2/PS2, fps medido |
+| Streaming de mundo (chunks, LOD, mídia) | 15 | 8,5 | Formato .mgck + checksum, perfis USB/DISCO/HDD (DISCO/OPL padrão: 2,75 MiB/s, raio 110 m), cache LRU com pinned + prefetch preditivo + scheduler por frame testados (simulação 200 chunks: misses após warmup 1330→0), leitura de chunk no ELF (host:/mass:), lógica FMV no orçamento DISCO; simulação longa 540 s/9,12 km sem miss/stall pós-warmup a 12-24 m/s, penhasco medido a 72 m/s (teoria 69,8), teleporte recupera em 4,8 s; modelo executável FMV/IPU (orçamento/estados, não decoder) 720x480@30 sync exato 60 s | Leitura real de chunk do disco (cdrom0) no alvo sem travar |
 | Colisão e física | 10 | 7,5 | AABB/esfera/raio, personagem com pulo/parede/natação testados, colisão ativa da câmera com prédios no ELF (só compilando) | Colisão em cena no alvo |
 | Entidades e IA (pedestres, tráfego, polícia) | 10 | 5,5 | Pool, A* com heap, agente, pedestre, VM de missões, desvio de obstáculos dinâmicos (prédio/veículo em movimento) testado sem colidir, pedestres desviando no ELF | Agentes em cena no alvo, polícia |
 | Animação (esqueleto, skinning, blend) | 8 | 4,5 | Quaternion/slerp, pose blend, skinning CPU e ciclo de caminhada procedural (11 ossos) testados; personagem articulado andando no ELF | Personagem animado no alvo |
@@ -85,3 +85,34 @@ fog 35-95 m, 640x448. Ainda NÃO provado: PS2 real via SMB,
 streaming contínuo de chunk por SMB (só leitura de disco no
 boot da cena), dirigir manual e sons novos no ARMSX2, save.
 90% exige essas provas de alvo.
+
+Atualização 2026-12-30 (sprint nota 8 + decisão de mídia):
+**SMB removido do jogo por ordem do Maicon** — alvo é a ISO
+via OPL como disco normal, streaming lendo de `cdrom0:` como
+jogo comercial; perfil padrão do núcleo renomeado para
+DISCO/OPL (`MGE_MEDIA_DISC`, mesmo orçamento conservador de
+2,75 MiB/s/raio 110 m; testes atualizados). Sprint visual
+provado local no PCSX2 (prints HUD mínimo, demo completa):
+**Gouraud por vértice** no caminho principal CPU (ambiente
+hemisférico + direcional quente com wrap + secundária fria;
+normais chanfradas nas caixas orientadas, AO na base dos
+prédios, normal real do chunk; sem sqrt/divisão no caminho
+quente — custo medido no overlay E, recuperado com inline/
+cache/LOD até FPS 26-30, MS ~19,5-29,9 sob carga da máquina
+do agente), **texturas procedurais 128²** (fachada c/
+moldura/persiana/reflexo/AC 4bpp, asfalto c/ óleo/remendo/
+trinca, calçada c/ placas bevel; mipmap 64/32/16 mantido),
+**sombra de contato alpha suave** (carro/árvore/poste) +
+sombra assada de prédio em 3 camadas alpha, **envmap 128²
+compartilhado** no carro/vidro (UV pela normal), **bloom
+alpha dosado** (farol/lanterna/poste/sol/nuvens; blend só
+no batch alpha — lição de estado por passe), densidade perto
+da câmera (vitrine de vidro, toldo/placa, caixa d'água/
+antena/AC no telhado, meio-fio; só <26 m, telhado <20 m).
+Estável **155 s locais sem voltar ao browser** (volta 5,
+sem triângulo atravessando a tela). Nota visual honesta
+nossa: **~7/10** (era ~6; meta 8, quem julga é o Maicon).
+Renderer 17,0→17,5; **total honesto ~73,5%**. Ainda NÃO
+provado: nota 8, dirigir manual/sons novos no ARMSX2,
+streaming contínuo de chunk do disco no alvo, save, PS2
+real. 90% continua exigindo essas provas.

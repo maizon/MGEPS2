@@ -85,7 +85,7 @@ class ChunkToolTest(unittest.TestCase):
         self.assertIn("349526 bytes / limite 524288 bytes", result.stdout)
         self.assertIn("1089 / limite 16384", result.stdout)
         self.assertIn("6144 / limite 49152", result.stdout)
-        self.assertIn("tempo de carga SMB", result.stdout)
+        self.assertIn("tempo de carga DISCO", result.stdout)
         self.assertNotIn("ESTOURO:", result.stdout)
 
     def test_budget_overflow_lists_each_and_exits_nonzero(self):
@@ -100,7 +100,7 @@ class ChunkToolTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("budget FALHOU: 6 estouro(s)", result.stdout)
         for name in ("RAM do chunk", "VRAM de textura estimada", "vertices",
-                     "indices", "colisores", "tempo de carga SMB"):
+                     "indices", "colisores", "tempo de carga DISCO"):
             self.assertIn("ESTOURO: %s" % name, result.stdout)
 
     def test_budget_obj_input(self):
@@ -152,9 +152,9 @@ class ChunkToolTest(unittest.TestCase):
         self.assertIn("area XZ  : 4096.000 m2", out)
         # 2048 triangulos / 4096 m2 = 0.5 triangulo/m2.
         self.assertIn("densidade: 0.5000 triangulos/m2", out)
-        # Streaming pelos perfis do chunk_io.h (SMB = 2,75 MiB/s).
+        # Streaming pelos perfis do chunk_io.h (DISCO = 2,75 MiB/s).
         smb_seconds = 59848 / (11 * 1024 * 1024 // 4)
-        self.assertIn("SMB: %.4f s (2.75 MiB/s, 2 ticks" % smb_seconds, out)
+        self.assertIn("DISCO: %.4f s (2.75 MiB/s, 2 ticks" % smb_seconds, out)
         self.assertIn("USB: %.4f s" % (59848 / (750 * 1024)), out)
         self.assertIn("HDD: %.4f s" % (59848 / (18 * 1024 * 1024)), out)
 

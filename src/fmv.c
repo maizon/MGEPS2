@@ -104,7 +104,7 @@ int mge_fmv_select_track(const mge_fmv_track *tracks, int track_count,
 
 /*
  * Escada padrao: video de 6 Mb/s ate 0,9 Mb/s. Com a margem padrao,
- * SMB (~2,75 MiB/s) pega a primeira com folga de sobra para a rede
+ * DISCO (~2,75 MiB/s) pega a primeira com folga de sobra para o disco
  * variar; USB (~750 KiB/s) cai para a faixa de 4,5 Mb/s.
  */
 static const mge_fmv_track mge_fmv_default_tracks[] = {

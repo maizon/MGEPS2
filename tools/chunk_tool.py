@@ -31,7 +31,7 @@ Uso:
 
 --budget valida limites configuraveis (RAM do chunk, VRAM de textura
 estimada, vertices, indices, colisores e tempo de carga na midia
-escolhida, SMB por padrao) e sai != 0 listando cada estouro.
+escolhida, DISCO por padrao) e sai != 0 listando cada estouro.
 --report resume a cena (bounds, contagens, bytes por secao,
 densidade e tempo de streaming por midia).
 """
@@ -60,25 +60,25 @@ VRAM_TOTAL = 4 * 1024 * 1024
 # Mesmos perfis de midia do C (src/chunk_io.c): nome, bytes/s, raio, orcamento/frame.
 MEDIA_PROFILES = [
     ("USB", 750 * 1024, 90.0, 8 * 1024),
-    ("SMB", 11 * 1024 * 1024 // 4, 110.0, 32 * 1024),
+    ("DISCO", 11 * 1024 * 1024 // 4, 110.0, 32 * 1024),
     ("HDD", 18 * 1024 * 1024, 260.0, 128 * 1024),
 ]
 MEDIA_BY_NAME = {profile[0]: profile for profile in MEDIA_PROFILES}
 
 # Orcamento padrao por chunk, coerente com o PS2 (32 MB RAM / 4 MB VRAM)
-# e com o perfil SMB (2,75 MiB/s) como midia alvo de streaming:
+# e com o perfil DISCO (2,75 MiB/s) como midia alvo de streaming:
 # - RAM 1 MiB/chunk deixa espaco para engine + grade de chunks residentes;
 # - VRAM 512 KiB/chunk para textura (o resto da VRAM vai para framebuffer/Z);
 # - 16384 vertices (512 KiB) + 49152 indices (192 KiB) + 512 colisores
 #   (12 KiB) somam ~716 KiB, dentro do teto de RAM acima;
-# - carga em ate 0,5 s via SMB (~1,375 MiB a 2,75 MiB/s).
+# - carga em ate 0,5 s via DISCO (~1,375 MiB a 2,75 MiB/s).
 BUDGET_DEFAULT_MAX_RAM_BYTES = 1 * 1024 * 1024
 BUDGET_DEFAULT_MAX_VRAM_BYTES = 512 * 1024
 BUDGET_DEFAULT_MAX_VERTICES = 16384
 BUDGET_DEFAULT_MAX_INDICES = 49152
 BUDGET_DEFAULT_MAX_COLLIDERS = 512
 BUDGET_DEFAULT_MAX_LOAD_SECONDS = 0.5
-BUDGET_DEFAULT_MEDIA = "SMB"
+BUDGET_DEFAULT_MEDIA = "DISCO"
 # Textura estimada: um atlas por chunk quando ha UVs em uso.
 BUDGET_DEFAULT_TEXTURE_WIDTH = 256
 BUDGET_DEFAULT_TEXTURE_HEIGHT = 256

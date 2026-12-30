@@ -16,9 +16,9 @@
  *   - Chunk real .mgck (melhor esforco): tenta abrir chunk0.mgck
  *     em host:/mass:/relativo, valida com mge_chunk_deserialize e
  *     desenha; se nao achar/validar, fica so a cena procedural.
- *     Via SMB/OPL o share nao vira device para o ELF, entao o
- *     caminho provavel no PS2 real e host: (ps2client) ou mass:
- *     (USB, se o loader tiver subido o driver). Status na tela.
+ *     Alvo: ISO via OPL como disco normal; streaming le de
+ *     cdrom0: como jogo comercial (sem share de rede). host:/mass:
+ *     sao so fallback de desenvolvimento. Status na tela.
  *   - Audio SPU2 via audsrv (melhor esforco): audsrv.irx do SDK
  *     embutido no ELF, tom seno gerado pelo mixer do nucleo.
  *     Se qualquer passo falhar, segue sem audio, sem travar.
@@ -60,7 +60,7 @@
  *   Start ............... volta a camera ao inicio
  *   Select .............. liga/desliga o profiler na tela
  *
- * Prova pendente: rodar no PCSX2/PS2 real via SMB (Maicon).
+ * Prova pendente: rodar a ISO no ARMSX2/OPL (Maicon).
  * Nada aqui esta provado no alvo; so compilando.
  */
 
@@ -109,7 +109,7 @@
  * 59 fps com tela preta): alinhar framebuffer e display. */
 #define SCREEN_W 640
 #define SCREEN_H 512 /* altura dos samples de desenho (640x512) */
-#define TEX_SIZE 64
+#define TEX_SIZE 128
 /* Origem do sistema de coordenadas do GS (centro em 2048,2048). */
 #define GS_OX (2048.0f - SCREEN_W / 2.0f)
 #define GS_OY (2048.0f - SCREEN_H / 2.0f)
@@ -130,6 +130,7 @@ static zbuffer_t zbuffer;
 static texbuffer_t texture;      /* fachada 4bpp */
 static texbuffer_t tex_asphalt;  /* asfalto RGBA32 */
 static texbuffer_t tex_ground;   /* grama/calcada RGBA32 */
+static texbuffer_t tex_env;      /* envmap compartilhado 128 RGBA32 */
 static mipmap_t mip_asphalt;     /* niveis 32/16/8 do asfalto */
 static mipmap_t mip_ground;      /* niveis 32/16/8 da grama */
 /* Enderecos VRAM em bytes p/ upload; mipmap_t guarda TBP (>>6),
@@ -357,11 +358,15 @@ static void init_gs(void)
                                           zbuffer.zsm, GRAPH_ALIGN_PAGE);
 
     {
-        texbuffer_t *texs[3] = {&texture, &tex_asphalt, &tex_ground};
+        texbuffer_t *texs[4] = {&texture, &tex_asphalt, &tex_ground,
+                                &tex_env};
         int t;
-        for (t = 0; t < 3; t++) {
+        for (t = 0; t < 4; t++) {
+            /* Fachada e 4bpp: aloca o tamanho real (economia de
+             * VRAM p/ as texturas 128 RGBA32 + envmap). */
             texs[t]->address = graph_vram_allocate(
-                TEX_SIZE, TEX_SIZE, GS_PSM_32, GRAPH_ALIGN_BLOCK);
+                TEX_SIZE, TEX_SIZE, t == 0 ? GS_PSM_4 : GS_PSM_32,
+                GRAPH_ALIGN_BLOCK);
             texs[t]->width = TEX_SIZE;
             texs[t]->psm = GS_PSM_32;
             texs[t]->info.width = draw_log2(TEX_SIZE);
@@ -373,7 +378,7 @@ static void init_gs(void)
 
     {
         mipmap_t *mip_ptrs[2] = {&mip_asphalt, &mip_ground};
-        static const int mip_sizes[3] = {32, 16, 8};
+        static const int mip_sizes[3] = {64, 32, 16};
         int t, level;
         for (t = 0; t < 2; t++) {
             int *addrs[3] = {&mip_ptrs[t]->address1,
@@ -461,7 +466,7 @@ static void upload_texture(void)
     static uint32_t palette[16];
     static uint32_t scratch[TEX_SIZE * TEX_SIZE];
     static unsigned char packed[TEX_SIZE * TEX_SIZE / 2];
-    packet_t *packet = packet_init(1200, PACKET_NORMAL);
+    packet_t *packet = packet_init(8192, PACKET_NORMAL);
     qword_t *q = packet->data;
     mge_mgtx_texture tex;
     unsigned int total;
@@ -511,21 +516,55 @@ static void upload_texture(void)
                 for (tx = 0; tx < TEX_SIZE; tx++) {
                     unsigned int h = (unsigned int)tx * 374761393u +
                                      (unsigned int)ty * 668265263u;
-                    int n, r, g, b;
+                    unsigned int hc = (unsigned int)(tx / 16) * 2246822519u +
+                                      (unsigned int)(ty / 16) * 3266489917u;
+                    int n, coarse, r, g, b;
                     h = (h ^ (h >> 13)) * 1274126177u;
+                    hc = (hc ^ (hc >> 15)) * 2654435761u;
                     n = (int)((h >> 16) & 31) - 16;
+                    coarse = (int)((hc >> 16) & 15) - 8;
                     if (kind == 0) {
-                        /* Asfalto: grao fino, manchas, trinca. */
-                        int v = 118 + n;
-                        if (((tx + ty * 2) % 37) == 0) v -= 34;
-                        if ((tx / 16 + ty / 16) % 3 == 0) v += 10;
-                        r = v; g = v + 3; b = v + 9;
+                        /* Asfalto 128: grao, agregado claro/escuro,
+                         * mancha de oleo, remendo, trinca e junta. */
+                        int v = 116 + n + coarse;
+                        int dxo = tx - 42, dyo = (ty - 90) * 2;
+                        if (dxo * dxo + dyo * dyo < 520) v -= 30;
+                        if (tx >= 74 && tx < 112 && ty >= 14 && ty < 46) {
+                            v -= 16;
+                            if (tx == 74 || tx == 111 ||
+                                ty == 14 || ty == 45) v -= 26;
+                        }
+                        if (((h >> 24) & 63) == 0) v += 52; /* pedra */
+                        if (((h >> 24) & 63) == 32) v -= 42;
+                        {
+                            int crack_x = 18 + ty / 3 + ((ty / 9) % 5);
+                            if (tx == crack_x || tx == crack_x + 1)
+                                v -= 38;
+                        }
+                        if (tx % 64 == 0 || ty % 64 == 0) v -= 30;
+                        r = v - 4; g = v; b = v + 8;
                     } else {
-                        /* Grama/calcada neutra: ruido + juntas. */
-                        int v = 132 + n;
-                        if (tx % 16 == 0 || ty % 16 == 0) v -= 38;
-                        r = v - 18; g = v + 16; b = v - 30;
+                        /* Calcada/grama 128: placas 32px com bevel
+                         * (borda clara/escura), junta, sujeira e
+                         * pontinhos de vegetacao. O tint do vertice
+                         * decide grama verde x calcada bege. */
+                        int lx = tx % 32, ly = ty % 32;
+                        int v = 134 + n / 2 + coarse * 2;
+                        if (lx < 2 || ly < 2) v -= 44;      /* junta */
+                        else if (lx == 2 || ly == 2) v += 20; /* bevel */
+                        else if (lx == 31 || ly == 31) v -= 18;
+                        if (((h >> 24) & 31) == 0) v -= 34; /* sujeira */
+                        r = v - 16; g = v + 12; b = v - 26;
+                        if (((h >> 20) & 15) == 0) { /* mato na junta */
+                            r = v - 52; g = v + 26; b = v - 58;
+                        }
                     }
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
                     tex_pixels[(ty * TEX_SIZE + tx) * 4 + 0] =
                         (unsigned char)r;
                     tex_pixels[(ty * TEX_SIZE + tx) * 4 + 1] =
@@ -535,9 +574,9 @@ static void upload_texture(void)
                     tex_pixels[(ty * TEX_SIZE + tx) * 4 + 3] = 255;
                 }
             }
-            pk = packet_init(1200, PACKET_NORMAL);
+            pk = packet_init(8192, PACKET_NORMAL);
             if (pk != NULL) {
-                static unsigned char mip_pixels[32 * 32 * 4]
+                static unsigned char mip_pixels[64 * 64 * 4]
                     __attribute__((aligned(64)));
                 static unsigned char src_pixels[TEX_SIZE * TEX_SIZE * 4];
                 int level, size;
@@ -548,7 +587,7 @@ static void upload_texture(void)
                                            dst->address, dst->width);
                 /* Mipmapping seletivo: niveis 32/16/8 gerados por
                  * box filter (menos shimmer no asfalto/grama). */
-                for (level = 0, size = 32; level < 3;
+                for (level = 0, size = 64; level < 3;
                      level++, size /= 2) {
                     int mx, my, ch;
                     int addr = mip_vram[kind][level]; /* bytes */
@@ -583,39 +622,134 @@ static void upload_texture(void)
                 packet_free(pk);
             }
         }
-        /* Regenera a fachada em tex_pixels (foi sobrescrita). */
+        /* Envmap compartilhado 128 (carro/vidro): ceu azul ->
+         * horizonte pessego com blob do sol -> silhuetas escuras
+         * de predios embaixo. Amostrado pela normal do vertice. */
+        {
+            int tx, ty;
+            packet_t *pk = packet_init(8192, PACKET_NORMAL);
+            for (ty = 0; ty < TEX_SIZE; ty++) {
+                for (tx = 0; tx < TEX_SIZE; tx++) {
+                    float t = (float)ty / (float)(TEX_SIZE - 1);
+                    int r, g, b;
+                    if (t < 0.58f) {
+                        float e = t / 0.58f;
+                        r = (int)(96 + (246 - 96) * e * e);
+                        g = (int)(140 + (196 - 140) * e);
+                        b = (int)(196 + (150 - 196) * e);
+                    } else {
+                        float e = (t - 0.58f) / 0.42f;
+                        r = (int)(246 + (52 - 246) * e);
+                        g = (int)(196 + (46 - 196) * e);
+                        b = (int)(150 + (58 - 150) * e);
+                    }
+                    {
+                        int dxs = tx - 92, dys = (ty - 70) * 2;
+                        int d2 = dxs * dxs + dys * dys;
+                        if (d2 < 900) {
+                            int add = (900 - d2) / 6;
+                            r += add; g += add * 3 / 4; b += add / 3;
+                        }
+                    }
+                    {
+                        unsigned int hb = (unsigned int)(tx / 14) *
+                                          2246822519u;
+                        int roof;
+                        hb = (hb ^ (hb >> 15)) * 2654435761u;
+                        roof = 84 + (int)((hb >> 16) % 26);
+                        if (ty > roof) { r = 44; g = 48; b = 62; }
+                        if (ty == roof) { r = 210; g = 160; b = 110; }
+                    }
+                    if (r > 255) r = 255;
+                    if (g > 255) g = 255;
+                    if (b > 255) b = 255;
+                    tex_pixels[(ty * TEX_SIZE + tx) * 4 + 0] =
+                        (unsigned char)r;
+                    tex_pixels[(ty * TEX_SIZE + tx) * 4 + 1] =
+                        (unsigned char)g;
+                    tex_pixels[(ty * TEX_SIZE + tx) * 4 + 2] =
+                        (unsigned char)b;
+                    tex_pixels[(ty * TEX_SIZE + tx) * 4 + 3] = 255;
+                }
+            }
+            if (pk != NULL) {
+                qword_t *qq = pk->data;
+                qq = draw_texture_transfer(qq, tex_pixels, TEX_SIZE,
+                                           TEX_SIZE, GS_PSM_32,
+                                           tex_env.address,
+                                           tex_env.width);
+                qq = draw_texture_flush(qq);
+                dma_channel_send_chain(DMA_CHANNEL_GIF, pk->data,
+                                       qq - pk->data, 0, 0);
+                dma_wait_fast();
+                packet_free(pk);
+            }
+        }
+        /* Fachada 128: celula de 32px = 1 janela com moldura,
+         * travessa, persiana, reflexo diagonal, peitoril, sujeira
+         * escorrida e ar-condicionado ocasional. Variacao acesa/
+         * apagada/reflexo por hash da celula. */
         {
             int tx, ty;
             for (ty = 0; ty < TEX_SIZE; ty++) {
                 for (tx = 0; tx < TEX_SIZE; tx++) {
-                    int cx = tx / 16, cy = ty / 16;
-                    int lx = tx % 16, ly = ty % 16;
-                    int base = 148 + ((cx * 7 + cy * 13) % 3) * 14;
-                    int r, g, b;
+                    int cx = tx / 32, cy = ty / 32;
+                    int lx = tx % 32, ly = ty % 32;
                     unsigned int hh = (unsigned int)tx * 374761393u +
                                       (unsigned int)ty * 668265263u;
-                    int noise;
+                    unsigned int cell = (unsigned int)(cx * 5 + cy * 11);
+                    int noise, base, r, g, b;
                     hh = (hh ^ (hh >> 13)) * 1274126177u;
                     noise = (int)((hh >> 16) & 15) - 8;
-                    r = g = b = base + noise;
-                    if (ly > 12) { /* sujeira sob a janela */
-                        r -= 22; g -= 20; b -= 16;
-                    }
-                    if (lx < 2 || ly < 2) {
-                        r = g = b = 92 + noise / 2;
-                    } else if (lx >= 5 && lx <= 11 &&
-                               ly >= 4 && ly <= 12) {
-                        int lit = (cx * 5 + cy * 3) % 7;
-                        if (lit == 0) {
-                            r = 228; g = 186; b = 104; /* acesa */
-                        } else if (lit == 3) {
-                            r = 96; g = 122; b = 158; /* reflexo ceu */
+                    base = 152 + ((cx * 7 + cy * 13) % 3) * 10 + noise;
+                    r = base + 8; g = base; b = base - 10;
+                    if (ly < 3) { r -= 34; g -= 32; b -= 28; }
+                    if (lx == 0) { r -= 26; g -= 24; b -= 20; }
+                    if (lx >= 7 && lx <= 24 && ly >= 6 && ly <= 24) {
+                        int lit = (int)(cell % 9);
+                        if (lx == 7 || lx == 24 || ly == 6 || ly == 24 ||
+                            lx == 15 || lx == 16 || ly == 15) {
+                            r = 66; g = 62; b = 60; /* moldura */
+                        } else if (lit == 0 || lit == 4) {
+                            /* Acesa quente com persiana. */
+                            int warm = (ly % 4 == 0) ? -52 : 0;
+                            r = 242 + warm; g = 192 + warm;
+                            b = 108 + warm / 2;
+                            if (lx > 16 && lit == 4) {
+                                r = 120; g = 96; b = 70;
+                            }
+                        } else if (lit == 2) {
+                            /* Reflexo do ceu/sol diagonal. */
+                            int streak = (lx + ly > 34 && lx + ly < 42)
+                                             ? 62 : 0;
+                            r = 112 + streak; g = 142 + streak;
+                            b = 178 + streak / 2;
                         } else {
-                            r = 52 + noise; g = 72 + noise;
-                            b = 108 + noise; /* vidro escuro */
+                            int streak = (lx - ly > 2 && lx - ly < 7)
+                                             ? 34 : 0;
+                            r = 46 + streak + noise;
+                            g = 66 + streak + noise;
+                            b = 102 + streak + noise;
                         }
-                        if (ly == 4) { r += 36; g += 36; b += 36; }
+                        if (ly == 7) { r += 30; g += 30; b += 30; }
+                    } else if (ly == 25 && lx >= 6 && lx <= 25) {
+                        r = 196; g = 188; b = 172; /* peitoril */
+                    } else if (ly > 25 && lx >= 10 && lx <= 21) {
+                        r -= 30; g -= 28; b -= 22; /* sujeira */
                     }
+                    if (cell % 4 == 1 && lx >= 18 && lx <= 27 &&
+                        ly >= 26 && ly <= 30) {
+                        /* Ar-condicionado sob a janela. */
+                        r = 168; g = 170; b = 172;
+                        if (ly % 2 == 0) { r -= 44; g -= 44; b -= 42; }
+                        if (lx == 18 || lx == 27) { r -= 30; g -= 30; b -= 28; }
+                    }
+                    if (r < 0) r = 0;
+                    if (r > 255) r = 255;
+                    if (g < 0) g = 0;
+                    if (g > 255) g = 255;
+                    if (b < 0) b = 0;
+                    if (b > 255) b = 255;
                     tex_pixels[(ty * TEX_SIZE + tx) * 4 + 0] =
                         (unsigned char)r;
                     tex_pixels[(ty * TEX_SIZE + tx) * 4 + 1] =
@@ -683,12 +817,12 @@ static void upload_texture(void)
                      * procedural + indice mais proximo da mesma
                      * paleta, empacotado nibble baixo primeiro. */
                     static unsigned char fsrc[TEX_SIZE * TEX_SIZE * 4];
-                    static unsigned char fdst[32 * 32 * 4];
-                    static unsigned char fpack[32 * 32 / 2]
+                    static unsigned char fdst[64 * 64 * 4];
+                    static unsigned char fpack[64 * 64 / 2]
                         __attribute__((aligned(64)));
                     int level, size;
                     memcpy(fsrc, tex_pixels, sizeof(fsrc));
-                    for (level = 0, size = 32; level < 3;
+                    for (level = 0, size = 64; level < 3;
                          level++, size /= 2) {
                         int mx, my, ch;
                         for (my = 0; my < size; my++) {
@@ -855,13 +989,51 @@ typedef struct {
 static unsigned long long ground_slots[6000];
 static unsigned long long road_slots[6000];
 static unsigned long long build_slots[14000];
-static unsigned long long flat_slots[10000];
+static unsigned long long flat_slots[12000];
+static unsigned long long env_slots[3000];
+static unsigned long long alpha_slots[5000];
 
 typedef struct {
     mge_vec3 pos;
     float u, v;
-    unsigned char r, g, b;
+    unsigned char r, g, b, a;
 } emit_vertex;
+
+/* ---- Luz Gouraud por vertice (CPU, caminho principal) ----
+ * Ambiente hemisferico + direcional quente (sol baixo +x/+z,
+ * com wrap suave p/ nao serrar a aresta) + secundaria fria do
+ * ceu (-x/-z). Normal por vertice: caixas usam normal chanfrada
+ * (face + eixos da aresta), predio inclina a normal p/ cima no
+ * topo e p/ baixo na base (AO assado). O GS interpola RGBAQ
+ * (PRIM_SHADE_GOURAUD ja ligado): volume sem custo de fragmento.
+ * Custo CPU: ~20 flops/vertice emitido, medido no overlay E. */
+static __attribute__((always_inline)) inline void shade_rgb(unsigned char r, unsigned char g,
+                      unsigned char b, float nx, float ny, float nz,
+                      unsigned char *out_r, unsigned char *out_g,
+                      unsigned char *out_b)
+{
+    float dot, wrap, diff, fill, hemi, lr, lg, lb;
+    /* Sem sqrt/divisao no caminho quente: as normais emitidas
+     * tem comprimento 1,0-1,25 e os coeficientes absorvem isso. */
+    dot = nx * 0.65f + ny * 0.60f + nz * 0.47f; /* sol */
+    wrap = (dot + 0.38f) * 0.7246f;
+    if (wrap < 0.0f) wrap = 0.0f;
+    if (wrap > 1.0f) wrap = 1.0f;
+    diff = wrap * wrap;
+    fill = -(nx * 0.62f + nz * 0.52f) + ny * 0.30f; /* ceu frio */
+    if (fill < 0.0f) fill = 0.0f;
+    hemi = 0.5f + 0.42f * ny;
+    lr = 0.30f + 0.20f * hemi + 0.66f * diff;
+    lg = 0.31f + 0.20f * hemi + 0.58f * diff + 0.05f * fill;
+    lb = 0.36f + 0.22f * hemi + 0.42f * diff + 0.20f * fill;
+    lr *= 1.10f; lg *= 1.0f; lb *= 0.92f;
+    if (lr > 1.22f) lr = 1.22f;
+    if (lg > 1.15f) lg = 1.15f;
+    if (lb > 1.12f) lb = 1.12f;
+    *out_r = (unsigned char)(r * lr > 255.0f ? 255 : r * lr);
+    *out_g = (unsigned char)(g * lg > 255.0f ? 255 : g * lg);
+    *out_b = (unsigned char)(b * lb > 255.0f ? 255 : b * lb);
+}
 
 static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
                          const emit_vertex *v,
@@ -883,7 +1055,11 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
      * O reciproco vem do chamador (1 divisao por vertice no total,
      * nao 4: sx, sy, depth e q reusam o mesmo invw). */
     float q = batch->textured ? invw : 1.0f;
-    mge_fog_apply(&r, &g, &b, fog, FOG_R, FOG_G, FOG_B);
+    if (fog > 0.0f) {
+        r = (unsigned char)(r + (FOG_R - r) * fog);
+        g = (unsigned char)(g + (FOG_G - g) * fog);
+        b = (unsigned char)(b + (FOG_B - b) * fog);
+    }
 
     if (batch->textured) {
         union {
@@ -897,12 +1073,12 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
     color.r = r;
     color.g = g;
     color.b = b;
-    color.a = 0x80;
+    color.a = v->a;
     color.q = q;
-    if (sx < -64.0f) sx = -64.0f;
-    if (sx > SCREEN_W + 64.0f) sx = SCREEN_W + 64.0f;
-    if (sy < -64.0f) sy = -64.0f;
-    if (sy > SCREEN_H + 64.0f) sy = SCREEN_H + 64.0f;
+    if (sx < -96.0f) sx = -96.0f;
+    if (sx > SCREEN_W + 96.0f) sx = SCREEN_W + 96.0f;
+    if (sy < -96.0f) sy = -96.0f;
+    if (sy > SCREEN_H + 96.0f) sy = SCREEN_H + 96.0f;
     xyz.x = (unsigned short)((GS_OX + sx) * 16.0f);
     xyz.y = (unsigned short)((GS_OY + sy) * 16.0f);
     xyz.z = (unsigned int)((1.0f - depth) * 16777215.0f);
@@ -944,17 +1120,17 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 invw[i] = 1.0f / cw[i];
                 sx[i] = (cx[i] * invw[i] * 0.5f + 0.5f) * SCREEN_W;
                 sy[i] = (0.5f - cy[i] * invw[i] * 0.5f) * SCREEN_H;
-                if (sx[i] < -32.0f || sx[i] > SCREEN_W + 32.0f ||
-                    sy[i] < -32.0f || sy[i] > SCREEN_H + 32.0f) {
+                if (sx[i] < -72.0f || sx[i] > SCREEN_W + 72.0f ||
+                    sy[i] < -72.0f || sy[i] > SCREEN_H + 72.0f) {
                     on_screen = 0;
                 }
             }
-            if ((sx[0] < -32.0f && sx[1] < -32.0f && sx[2] < -32.0f) ||
-                (sx[0] > SCREEN_W + 32.0f && sx[1] > SCREEN_W + 32.0f &&
-                 sx[2] > SCREEN_W + 32.0f) ||
-                (sy[0] < -32.0f && sy[1] < -32.0f && sy[2] < -32.0f) ||
-                (sy[0] > SCREEN_H + 32.0f && sy[1] > SCREEN_H + 32.0f &&
-                 sy[2] > SCREEN_H + 32.0f)) {
+            if ((sx[0] < -72.0f && sx[1] < -72.0f && sx[2] < -72.0f) ||
+                (sx[0] > SCREEN_W + 72.0f && sx[1] > SCREEN_W + 72.0f &&
+                 sx[2] > SCREEN_W + 72.0f) ||
+                (sy[0] < -72.0f && sy[1] < -72.0f && sy[2] < -72.0f) ||
+                (sy[0] > SCREEN_H + 72.0f && sy[1] > SCREEN_H + 72.0f &&
+                 sy[2] > SCREEN_H + 72.0f)) {
                 return; /* fora inteiro: sem clipping caro */
             }
             if (on_screen) {
@@ -986,7 +1162,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             gin[i].r = tri[i].r;
             gin[i].g = tri[i].g;
             gin[i].b = tri[i].b;
-            gin[i].a = 128.0f;
+            gin[i].a = (float)tri[i].a;
             gin[i].fog = 0.0f;
         }
         gn = mge_gclip_triangle(frustum_planes, 6, gin, gout, NULL);
@@ -1024,6 +1200,8 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                                       gv->g > 255.0f ? 255.0f : gv->g);
                 v.b = (unsigned char)(gv->b < 0.0f ? 0.0f :
                                       gv->b > 255.0f ? 255.0f : gv->b);
+                v.a = (unsigned char)(gv->a < 0.0f ? 0.0f :
+                                      gv->a > 128.0f ? 128.0f : gv->a);
                 {
                     float invw = 1.0f / cw;
                     batch_vertex(batch, cam_pos, &v,
@@ -1037,7 +1215,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
     }
 }
 
-static emit_vertex ev(float x, float y, float z, float u, float v,
+static __attribute__((always_inline)) inline emit_vertex ev(float x, float y, float z, float u, float v,
                       unsigned char r, unsigned char g, unsigned char b)
 {
     emit_vertex out;
@@ -1047,7 +1225,87 @@ static emit_vertex ev(float x, float y, float z, float u, float v,
     out.r = r;
     out.g = g;
     out.b = b;
+    out.a = 128;
     return out;
+}
+
+static emit_vertex eva(float x, float y, float z,
+                       unsigned char r, unsigned char g,
+                       unsigned char b, unsigned char a)
+{
+    emit_vertex out = ev(x, y, z, 0.0f, 0.0f, r, g, b);
+    out.a = a;
+    return out;
+}
+
+/* Sombra de contato suave: elipse alpha (centro escuro, borda
+ * some) projetada na direcao oposta ao sol. Eixos u/v livres
+ * (carro usa right/fwd; poste/arvore usam x/z). */
+static void emit_contact_shadow(batch_t *batch, const mge_mat4 *vp,
+                                mge_vec3 cam, float cx, float cz,
+                                mge_vec3 axis_u, mge_vec3 axis_v,
+                                float ru, float rv, unsigned char alpha)
+{
+    static const float ring[10][2] = {
+        {1,0},{0.81f,0.59f},{0.31f,0.95f},{-0.31f,0.95f},
+        {-0.81f,0.59f},{-1,0},{-0.81f,-0.59f},{-0.31f,-0.95f},
+        {0.31f,-0.95f},{0.81f,-0.59f}
+    };
+    float ox = cx - ru * 0.38f, oz = cz - rv * 0.26f;
+    int i;
+    for (i = 0; i < 10; i++) {
+        int j = (i + 1) % 10;
+        emit_vertex tri[3];
+        tri[0] = eva(ox, 0.052f, oz, 26, 24, 30, alpha);
+        tri[1] = eva(ox + axis_u.x * ring[i][0] * ru +
+                         axis_v.x * ring[i][1] * rv, 0.052f,
+                     oz + axis_u.z * ring[i][0] * ru +
+                         axis_v.z * ring[i][1] * rv, 26, 24, 30, 0);
+        tri[2] = eva(ox + axis_u.x * ring[j][0] * ru +
+                         axis_v.x * ring[j][1] * rv, 0.052f,
+                     oz + axis_u.z * ring[j][0] * ru +
+                         axis_v.z * ring[j][1] * rv, 26, 24, 30, 0);
+        batch_triangle(batch, vp, cam, tri);
+    }
+}
+
+/* Bloom dosado: halo billboard alpha (centro quente, borda 0). */
+static void emit_glow(batch_t *batch, const mge_mat4 *vp,
+                      mge_vec3 cam, mge_vec3 center, float radius,
+                      unsigned char r, unsigned char g,
+                      unsigned char b, unsigned char alpha)
+{
+    mge_vec3 to_cam = mge_vec3_make(cam.x - center.x,
+                                    cam.y - center.y,
+                                    cam.z - center.z);
+    float len = sqrtf(to_cam.x * to_cam.x + to_cam.y * to_cam.y +
+                      to_cam.z * to_cam.z) + 0.001f;
+    mge_vec3 fwd = mge_vec3_scale(to_cam, 1.0f / len);
+    mge_vec3 right = mge_vec3_cross(mge_vec3_make(0, 1, 0), fwd);
+    mge_vec3 up = mge_vec3_cross(fwd, right);
+    static const float ring[8][2] = {
+        {1,0},{0.71f,0.71f},{0,1},{-0.71f,0.71f},
+        {-1,0},{-0.71f,-0.71f},{0,-1},{0.71f,-0.71f}
+    };
+    int i;
+    if (len > 38.0f) {
+        return;
+    }
+    for (i = 0; i < 8; i++) {
+        int j = (i + 1) % 8;
+        emit_vertex tri[3];
+        mge_vec3 p1, p2;
+        p1 = mge_vec3_add(center,
+            mge_vec3_add(mge_vec3_scale(right, ring[i][0] * radius),
+                         mge_vec3_scale(up, ring[i][1] * radius)));
+        p2 = mge_vec3_add(center,
+            mge_vec3_add(mge_vec3_scale(right, ring[j][0] * radius),
+                         mge_vec3_scale(up, ring[j][1] * radius)));
+        tri[0] = eva(center.x, center.y, center.z, r, g, b, alpha);
+        tri[1] = eva(p1.x, p1.y, p1.z, r, g, b, 0);
+        tri[2] = eva(p2.x, p2.y, p2.z, r, g, b, 0);
+        batch_triangle(batch, vp, cam, tri);
+    }
 }
 
 /* Caixa procedural (predio): topo + 4 lados, sombreamento por face. */
@@ -1068,8 +1326,8 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
         /* -x   */ {0,0,0, 0,0,1, 0,1,1, 0,1,0, 0.38f}
     };
     int f, i;
-    float urep = (2.0f * half) / 3.2f;
-    float vrep = height / 5.5f;
+    float urep = (2.0f * half) / 6.4f;
+    float vrep = height / 11.0f;
     if (urep < 0.7f) urep = 0.7f;
     if (vrep < 0.7f) vrep = 0.7f;
     for (f = 0; f < 5; f++) {
@@ -1082,27 +1340,16 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
         if (f == 4 && cam.x > x0) continue;
         emit_vertex corner[4];
         emit_vertex tri[3];
-        float light = faces[f][12];
-        /* Tint golden hour por orientacao: +x/+z quentes (sol),
-         * -x/-z frias (ceu), topo neutro quente. */
-        static const float tint[5][3] = {
-            {1.06f, 1.00f, 0.88f}, /* topo */
-            {1.10f, 0.96f, 0.78f}, /* +z */
-            {0.82f, 0.90f, 1.08f}, /* -z fria */
-            {1.16f, 0.98f, 0.76f}, /* +x sol */
-            {0.78f, 0.88f, 1.12f}  /* -x fria */
+        static const float fnorm[5][3] = {
+            {0, 1, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}
         };
-        int fr_i = (int)(r * light * tint[f][0]);
-        int fg_i = (int)(g * light * tint[f][1]);
-        int fb_i = (int)(b * light * tint[f][2]);
-        unsigned char fr = (unsigned char)(fr_i > 255 ? 255 : fr_i);
-        unsigned char fg = (unsigned char)(fg_i > 255 ? 255 : fg_i);
-        unsigned char fb = (unsigned char)(fb_i > 255 ? 255 : fb_i);
-        /* UV: urep/vrep calculados uma vez fora do laco de faces. */
-        if (f == 0) { /* telhado puxa para cinza */
-            fr = (unsigned char)((fr + 105) / 2);
-            fg = (unsigned char)((fg + 105) / 2);
-            fb = (unsigned char)((fb + 112) / 2);
+        unsigned char br = r, bg = g, bb = b;
+        unsigned char cache_r[2], cache_g[2], cache_b[2];
+        int cache_ok[2] = {0, 0};
+        if (f == 0) { /* telhado puxa para cinza quente */
+            br = (unsigned char)((r + 118) / 2);
+            bg = (unsigned char)((g + 112) / 2);
+            bb = (unsigned char)((b + 116) / 2);
         }
         for (i = 0; i < 4; i++) {
             float fx = faces[f][i * 3 + 0];
@@ -1111,18 +1358,47 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
             float px = fx ? x1 : x0;
             float py = fy ? y1 : y0;
             float pz = fz ? z1 : z0;
-            float u, v;
+            float u, v, nx, ny, nz, ao;
+            unsigned char vr, vg, vb;
             if (f == 0) {
                 u = fx * urep;
                 v = fz * urep;
-            } else if (f == 1 || f == 2) {
-                u = fx * urep;
-                v = (1.0f - fy) * vrep;
+                /* Normal do telhado inclina p/ o canto: gradiente. */
+                nx = (fx - 0.5f) * 0.55f;
+                ny = 1.0f;
+                nz = (fz - 0.5f) * 0.55f;
+                ao = 1.0f;
             } else {
-                u = fz * urep;
+                if (f == 1 || f == 2) {
+                    u = fx * urep;
+                } else {
+                    u = fz * urep;
+                }
                 v = (1.0f - fy) * vrep;
+                /* Topo pega ceu/sol, base afunda (AO): a normal
+                 * gira e o brilho cai na base = volume Gouraud. */
+                nx = fnorm[f][0];
+                ny = fy ? 0.55f : -0.38f;
+                nz = fnorm[f][2];
+                ao = fy ? 1.0f : 0.58f;
             }
-            corner[i] = ev(px, py, pz, u, v, fr, fg, fb);
+            if (f != 0 && cache_ok[fy ? 1 : 0]) {
+                vr = cache_r[fy ? 1 : 0];
+                vg = cache_g[fy ? 1 : 0];
+                vb = cache_b[fy ? 1 : 0];
+            } else {
+                shade_rgb(br, bg, bb, nx, ny, nz, &vr, &vg, &vb);
+                if (f != 0) {
+                    cache_r[fy ? 1 : 0] = vr;
+                    cache_g[fy ? 1 : 0] = vg;
+                    cache_b[fy ? 1 : 0] = vb;
+                    cache_ok[fy ? 1 : 0] = 1;
+                }
+            }
+            corner[i] = ev(px, py, pz, u, v,
+                           (unsigned char)(vr * ao),
+                           (unsigned char)(vg * ao),
+                           (unsigned char)(vb * ao));
         }
         tri[0] = corner[0]; tri[1] = corner[1]; tri[2] = corner[2];
         batch_triangle(batch, vp, cam, tri);
@@ -1151,8 +1427,6 @@ static void emit_oriented_box(batch_t *batch, const mge_mat4 *vp,
                               unsigned char r, unsigned char g,
                               unsigned char b)
 {
-    static const float shade[6] = {0.75f, 0.55f, 1.00f,
-                                   0.45f, 0.85f, 0.65f};
     static const float combo[4][2] = {{-1, -1}, {1, -1},
                                       {1, 1}, {-1, 1}};
     mge_vec3 axis[3];
@@ -1166,33 +1440,114 @@ static void emit_oriented_box(batch_t *batch, const mge_mat4 *vp,
         float tcz = cam.z - center.z;
     for (f = 0; f < 6; f++) {
         int a = f / 2;
-        /* Backface: normal da face apontando para longe da
-         * camera (dot <= 0) nao desenha. */
-        {
-            float sign0 = (f & 1) ? -1.0f : 1.0f;
-            if (sign0 * (axis[a].x * tcx + axis[a].y * tcy +
-                         axis[a].z * tcz) <= 0.0f) {
-                continue;
-            }
-        }
-        int u = (a + 1) % 3, v = (a + 2) % 3;
         float sign = (f & 1) ? -1.0f : 1.0f;
-        float light = shade[f];
-        unsigned char fr = (unsigned char)(r * light);
-        unsigned char fg = (unsigned char)(g * light);
-        unsigned char fb = (unsigned char)(b * light);
+        int u = (a + 1) % 3, v = (a + 2) % 3;
         emit_vertex corner[4];
         emit_vertex tri[3];
+        if (sign * (axis[a].x * tcx + axis[a].y * tcy +
+                    axis[a].z * tcz) <= 0.0f) {
+            continue; /* backface */
+        }
+        {
+            float bevel = (hx > 0.32f || hy > 0.32f ||
+                           hz > 0.32f) ? 0.42f : 0.0f;
+            unsigned char fr2 = 0, fg2 = 0, fb2 = 0;
+            if (bevel == 0.0f) {
+                shade_rgb(r, g, b, axis[a].x * sign, axis[a].y * sign,
+                          axis[a].z * sign, &fr2, &fg2, &fb2);
+            }
+            for (k = 0; k < 4; k++) {
+                float c[3];
+                float px, py, pz, nx, ny, nz;
+                unsigned char vr, vg, vb;
+                c[a] = sign * half[a];
+                c[u] = combo[k][0] * half[u];
+                c[v] = combo[k][1] * half[v];
+                px = center.x + axis[0].x * c[0] + axis[1].x * c[1] +
+                     axis[2].x * c[2];
+                py = center.y + axis[0].y * c[0] + axis[1].y * c[1] +
+                     axis[2].y * c[2];
+                pz = center.z + axis[0].z * c[0] + axis[1].z * c[1] +
+                     axis[2].z * c[2];
+                nx = axis[a].x * sign + axis[u].x * combo[k][0] * bevel +
+                     axis[v].x * combo[k][1] * bevel;
+                ny = axis[a].y * sign + axis[u].y * combo[k][0] * bevel +
+                     axis[v].y * combo[k][1] * bevel;
+                nz = axis[a].z * sign + axis[u].z * combo[k][0] * bevel +
+                     axis[v].z * combo[k][1] * bevel;
+                if (bevel == 0.0f) {
+                    vr = fr2; vg = fg2; vb = fb2;
+                } else {
+                    shade_rgb(r, g, b, nx, ny, nz, &vr, &vg, &vb);
+                }
+                corner[k] = ev(px, py, pz, 0.0f, 0.0f, vr, vg, vb);
+            }
+        }
+        tri[0] = corner[0]; tri[1] = corner[1]; tri[2] = corner[2];
+        batch_triangle(batch, vp, cam, tri);
+        tri[0] = corner[0]; tri[1] = corner[2]; tri[2] = corner[3];
+        batch_triangle(batch, vp, cam, tri);
+    }
+    }
+}
+
+/* Caixa orientada com envmap: UV vem da normal chanfrada do
+ * vertice (reflexo do ceu/horizonte/sol da textura compartilhada
+ * 128), tint = cor do material. Carroceria e vidro do carro. */
+static void emit_oriented_box_env(batch_t *batch, const mge_mat4 *vp,
+                                  mge_vec3 cam, mge_vec3 center,
+                                  mge_vec3 bx, mge_vec3 by, mge_vec3 bz,
+                                  float hx, float hy, float hz,
+                                  unsigned char r, unsigned char g,
+                                  unsigned char b)
+{
+    static const float combo[4][2] = {{-1, -1}, {1, -1},
+                                      {1, 1}, {-1, 1}};
+    mge_vec3 axis[3];
+    float half[3];
+    int f, k;
+    axis[0] = bx; axis[1] = by; axis[2] = bz;
+    half[0] = hx; half[1] = hy; half[2] = hz;
+    {
+        float tcx = cam.x - center.x;
+        float tcy = cam.y - center.y;
+        float tcz = cam.z - center.z;
+    for (f = 0; f < 6; f++) {
+        int a = f / 2;
+        float sign = (f & 1) ? -1.0f : 1.0f;
+        int u = (a + 1) % 3, v = (a + 2) % 3;
+        emit_vertex corner[4];
+        emit_vertex tri[3];
+        if (sign * (axis[a].x * tcx + axis[a].y * tcy +
+                    axis[a].z * tcz) <= 0.0f) {
+            continue;
+        }
         for (k = 0; k < 4; k++) {
             float c[3];
-            mge_vec3 p = center;
+            float px, py, pz, nx, ny, nz, eu, evv, boost;
+            unsigned char vr, vg, vb;
             c[a] = sign * half[a];
             c[u] = combo[k][0] * half[u];
             c[v] = combo[k][1] * half[v];
-            p = mge_vec3_add(p, mge_vec3_scale(axis[0], c[0]));
-            p = mge_vec3_add(p, mge_vec3_scale(axis[1], c[1]));
-            p = mge_vec3_add(p, mge_vec3_scale(axis[2], c[2]));
-            corner[k] = ev(p.x, p.y, p.z, 0.0f, 0.0f, fr, fg, fb);
+            px = center.x + axis[0].x * c[0] + axis[1].x * c[1] +
+                 axis[2].x * c[2];
+            py = center.y + axis[0].y * c[0] + axis[1].y * c[1] +
+                 axis[2].y * c[2];
+            pz = center.z + axis[0].z * c[0] + axis[1].z * c[1] +
+                 axis[2].z * c[2];
+            nx = (axis[a].x * sign + axis[u].x * combo[k][0] * 0.55f +
+                  axis[v].x * combo[k][1] * 0.55f) * 0.82f;
+            ny = (axis[a].y * sign + axis[u].y * combo[k][0] * 0.55f +
+                  axis[v].y * combo[k][1] * 0.55f) * 0.82f;
+            nz = (axis[a].z * sign + axis[u].z * combo[k][0] * 0.55f +
+                  axis[v].z * combo[k][1] * 0.55f) * 0.82f;
+            eu = 0.5f + 0.46f * (nx * 0.72f + nz * 0.72f);
+            evv = 0.52f - 0.48f * ny;
+            boost = 0.78f + 0.34f * (ny * 0.5f + 0.5f);
+            vr = (unsigned char)(r * boost > 255 ? 255 : r * boost);
+            vg = (unsigned char)(g * boost > 255 ? 255 : g * boost);
+            vb = (unsigned char)(b * boost > 255 ? 255 : b * boost);
+            corner[k] = ev(px, py, pz, eu, evv, vr, vg, vb);
         }
         tri[0] = corner[0]; tri[1] = corner[1]; tri[2] = corner[2];
         batch_triangle(batch, vp, cam, tri);
@@ -1673,7 +2028,10 @@ static void emit_pedestrians(batch_t *batch, const mge_mat4 *vp,
                                        sinf(ped->heading));
         mge_vec3 back = mge_vec3_scale(fwd, -1.0f);
         mge_vec3 up = mge_vec3_make(0.0f, 1.0f, 0.0f);
-        if (!box_visible(ped->x, 0.9f, ped->z, 1.0f, 1.0f, 1.0f)) {
+        if ((ped->x - cam_pos.x) * (ped->x - cam_pos.x) +
+                (ped->z - cam_pos.z) * (ped->z - cam_pos.z) >
+                42.0f * 42.0f ||
+            !box_visible(ped->x, 0.9f, ped->z, 1.0f, 1.0f, 1.0f)) {
             continue;
         }
         for (side = -1; side <= 1; side += 2) {
@@ -1749,8 +2107,9 @@ static void vehicle_update_circuit(float dt)
                                       9.0f);
 }
 
-static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
-                         mge_vec3 cam_pos)
+static void emit_vehicle(batch_t *batch, batch_t *batch_env,
+                         batch_t *batch_alpha,
+                         const mge_mat4 *vp, mge_vec3 cam_pos)
 {
     mge_vec3 fwd = mge_vehicle_forward(&vehicle);
     mge_vec3 right = mge_vehicle_right(&vehicle);
@@ -1761,50 +2120,26 @@ static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
     if (!box_visible(base.x, 0.7f, base.z, 2.8f, 1.2f, 2.8f)) {
         return;
     }
-    /* Sombra simples no chao (quad escuro orientado). */
-    {
-        mge_vec3 c[4];
-        emit_vertex tri[3];
-        int k;
-        const float combo[4][2] = {{-1.15f,-2.2f},{1.15f,-2.2f},
-                                   {1.15f,2.2f},{-1.15f,2.2f}};
-        for (k = 0; k < 4; k++) {
-            c[k] = mge_vec3_add(base,
-                mge_vec3_add(mge_vec3_scale(right, combo[k][0]),
-                             mge_vec3_scale(back, combo[k][1])));
-            c[k].y = 0.06f;
-        }
-        tri[0]=ev(c[0].x,c[0].y,c[0].z,0,0,28,30,34);
-        tri[1]=ev(c[1].x,c[1].y,c[1].z,0,0,28,30,34);
-        tri[2]=ev(c[2].x,c[2].y,c[2].z,0,0,28,30,34);
-        batch_triangle(batch, vp, cam_pos, tri);
-        tri[0]=ev(c[0].x,c[0].y,c[0].z,0,0,28,30,34);
-        tri[1]=ev(c[2].x,c[2].y,c[2].z,0,0,28,30,34);
-        tri[2]=ev(c[3].x,c[3].y,c[3].z,0,0,28,30,34);
-        batch_triangle(batch, vp, cam_pos, tri);
-    }
+    /* Sombra de contato suave sob o carro. */
+    emit_contact_shadow(batch_alpha, vp, cam_pos, base.x, base.z,
+                        right, fwd, 1.45f, 2.75f, 96);
     /* Carroceria, nariz, cabine de vidro, teto e aerofolio. */
-    emit_oriented_box(batch, vp, cam_pos,
+    emit_oriented_box_env(batch_env, vp, cam_pos,
                       mge_vec3_make(base.x, 0.52f, base.z),
                       right, up, back, 0.95f, 0.34f, 2.0f,
-                      214, 52, 44);
+                      226, 58, 48);
     emit_oriented_box(batch, vp, cam_pos,
         mge_vec3_add(mge_vec3_make(base.x, 0.42f, base.z),
                      mge_vec3_scale(fwd, 1.85f)),
         right, up, back, 0.88f, 0.24f, 0.45f, 190, 42, 36);
-    emit_oriented_box(batch, vp, cam_pos,
+    emit_oriented_box_env(batch_env, vp, cam_pos,
         mge_vec3_add(mge_vec3_make(base.x, 1.08f, base.z),
                      mge_vec3_scale(back, 0.25f)),
-        right, up, back, 0.80f, 0.34f, 0.95f, 36, 52, 78);
-    emit_oriented_box(batch, vp, cam_pos,
+        right, up, back, 0.80f, 0.34f, 0.95f, 96, 140, 190);
+    emit_oriented_box_env(batch_env, vp, cam_pos,
         mge_vec3_add(mge_vec3_make(base.x, 1.44f, base.z),
                      mge_vec3_scale(back, 0.25f)),
-        right, up, back, 0.84f, 0.07f, 1.0f, 232, 76, 60);
-    /* Brilho envmap no teto (gradiente vertical da pintura). */
-    emit_oriented_box(batch, vp, cam_pos,
-        mge_vec3_add(mge_vec3_make(base.x, 1.52f, base.z),
-                     mge_vec3_scale(back, 0.25f)),
-        right, up, back, 0.55f, 0.02f, 0.8f, 255, 190, 160);
+        right, up, back, 0.84f, 0.07f, 1.0f, 238, 84, 66);
     emit_oriented_box(batch, vp, cam_pos,
         mge_vec3_add(mge_vec3_make(base.x, 1.02f, base.z),
                      mge_vec3_scale(back, 1.95f)),
@@ -1820,18 +2155,18 @@ static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
         mge_vec3 up_b = mge_vec3_add(mge_vec3_scale(up, ca),
                                      mge_vec3_scale(back, sa));
         mge_vec3 back_b = mge_vec3_cross(right, up_b);
-        emit_oriented_box(batch, vp, cam_pos,
+        emit_oriented_box_env(batch_env, vp, cam_pos,
             mge_vec3_add(mge_vec3_make(base.x, 1.05f, base.z),
                          mge_vec3_scale(fwd, 0.72f)),
-            right, up_f, back_f, 0.78f, 0.42f, 0.05f, 52, 74, 104);
-        emit_oriented_box(batch, vp, cam_pos,
+            right, up_f, back_f, 0.78f, 0.42f, 0.05f, 110, 155, 205);
+        emit_oriented_box_env(batch_env, vp, cam_pos,
             mge_vec3_add(mge_vec3_make(base.x, 1.05f, base.z),
                          mge_vec3_scale(back, 1.18f)),
-            right, up_b, back_b, 0.78f, 0.40f, 0.05f, 44, 64, 92);
-        emit_oriented_box(batch, vp, cam_pos,
+            right, up_b, back_b, 0.78f, 0.40f, 0.05f, 92, 132, 182);
+        emit_oriented_box_env(batch_env, vp, cam_pos,
             mge_vec3_add(mge_vec3_make(base.x, 0.78f, base.z),
                          mge_vec3_scale(fwd, 1.55f)),
-            right, up_f, back_f, 0.86f, 0.05f, 0.55f, 226, 64, 52);
+            right, up_f, back_f, 0.86f, 0.05f, 0.55f, 232, 70, 56);
         for (sx = -1; sx <= 1; sx += 2) {
             emit_oriented_box(batch, vp, cam_pos,
                 mge_vec3_add(mge_vec3_make(base.x, 0.24f, base.z),
@@ -1884,14 +2219,7 @@ static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
                 200, 205, 215);
         }
     }
-    /* Faixa clara lateral (envmap falso) + piscina de luz do
-     * farol no asfalto a frente. */
-    for (sx = -1; sx <= 1; sx += 2) {
-        emit_oriented_box(batch, vp, cam_pos,
-            mge_vec3_add(mge_vec3_make(base.x, 0.72f, base.z),
-                         mge_vec3_scale(right, sx * 0.97f)),
-            right, up, back, 0.03f, 0.10f, 1.85f, 245, 205, 190);
-    }
+    /* Piscina de luz do farol no asfalto a frente. */
     {
         mge_vec3 c[4];
         emit_vertex tri[3];
@@ -1904,15 +2232,19 @@ static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
                              mge_vec3_scale(fwd, combo[k][1])));
             c[k].y = 0.055f;
         }
-        tri[0]=ev(c[0].x,c[0].y,c[0].z,0,0,118,108,72);
-        tri[1]=ev(c[1].x,c[1].y,c[1].z,0,0,118,108,72);
-        tri[2]=ev(c[2].x,c[2].y,c[2].z,0,0,86,80,58);
-        batch_triangle(batch, vp, cam_pos, tri);
-        tri[0]=ev(c[0].x,c[0].y,c[0].z,0,0,118,108,72);
-        tri[1]=ev(c[2].x,c[2].y,c[2].z,0,0,86,80,58);
-        tri[2]=ev(c[3].x,c[3].y,c[3].z,0,0,86,80,58);
-        batch_triangle(batch, vp, cam_pos, tri);
+        tri[0]=eva(c[0].x,c[0].y,c[0].z,255,226,160,46);
+        tri[1]=eva(c[1].x,c[1].y,c[1].z,255,226,160,46);
+        tri[2]=eva(c[2].x,c[2].y,c[2].z,255,226,160,0);
+        batch_triangle(batch_alpha, vp, cam_pos, tri);
+        tri[0]=eva(c[0].x,c[0].y,c[0].z,255,226,160,46);
+        tri[1]=eva(c[2].x,c[2].y,c[2].z,255,226,160,0);
+        tri[2]=eva(c[3].x,c[3].y,c[3].z,255,226,160,0);
+        batch_triangle(batch_alpha, vp, cam_pos, tri);
     }
+    emit_oriented_box(batch, vp, cam_pos,
+        mge_vec3_add(mge_vec3_make(base.x, 0.52f, base.z),
+                     mge_vec3_scale(back, 2.02f)),
+        right, up, back, 0.34f, 0.13f, 0.04f, 238, 238, 232);
     /* Farois e lanternas. */
     for (sx = -1; sx <= 1; sx += 2) {
         mge_vec3 lamp = mge_vec3_add(
@@ -1922,6 +2254,8 @@ static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
         emit_oriented_box(batch, vp, cam_pos, lamp,
                           right, up, back, 0.22f, 0.12f, 0.05f,
                           255, 240, 170);
+        emit_glow(batch_alpha, vp, cam_pos, lamp, 0.55f,
+                  255, 226, 150, 52);
         lamp = mge_vec3_add(
             mge_vec3_add(base, mge_vec3_scale(right, sx * 0.6f)),
             mge_vec3_scale(back, 2.02f));
@@ -1929,6 +2263,8 @@ static void emit_vehicle(batch_t *batch, const mge_mat4 *vp,
         emit_oriented_box(batch, vp, cam_pos, lamp,
                           right, up, back, 0.22f, 0.12f, 0.05f,
                           255, 40, 40);
+        emit_glow(batch_alpha, vp, cam_pos, lamp, 0.42f,
+                  255, 60, 50, 40);
     }
 }
 
@@ -2032,15 +2368,34 @@ static void emit_quad(batch_t *batch, const mge_mat4 *vp,
     batch_triangle(batch, vp, cam, tri);
 }
 
+static void emit_quad_alpha(batch_t *batch, const mge_mat4 *vp,
+                            mge_vec3 cam, float x0, float z0,
+                            float x1, float z1, float y,
+                            unsigned char r, unsigned char g,
+                            unsigned char b, unsigned char a)
+{
+    emit_vertex tri[3];
+    tri[0] = eva(x0, y, z0, r, g, b, a);
+    tri[1] = eva(x1, y, z0, r, g, b, a);
+    tri[2] = eva(x1, y, z1, r, g, b, a);
+    batch_triangle(batch, vp, cam, tri);
+    tri[0] = eva(x0, y, z0, r, g, b, a);
+    tri[1] = eva(x1, y, z1, r, g, b, a);
+    tri[2] = eva(x0, y, z1, r, g, b, a);
+    batch_triangle(batch, vp, cam, tri);
+}
+
 static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                        batch_t *batch, batch_t *batch_flat,
+                       batch_t *batch_alpha,
                        const mge_mat4 *vp,
                        const mge_world_grid *grid, mge_vec3 cam_pos)
 {
     /* Paleta urbana dessaturada (nota visual: menos brinquedo). */
-    static const unsigned char palette[6][3] = {
-        {196, 152, 112}, {138, 148, 168}, {198, 128, 98},
-        {142, 160, 124}, {204, 178, 132}, {164, 140, 172}
+    static const unsigned char palette[8][3] = {
+        {206, 164, 120}, {150, 160, 182}, {212, 140, 104},
+        {154, 172, 134}, {218, 190, 142}, {176, 152, 184},
+        {196, 176, 150}, {138, 168, 176}
     };
     int ccx, ccz, dx, dz;
     mge_chunk_coords(grid, cam_pos.x, cam_pos.z, &ccx, &ccz);
@@ -2066,9 +2421,9 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                 if (cx == 0 && cz == 0) {
                     gr = 150; gg = 146; gb = 138; /* praca */
                 } else if ((cx + cz) & 1) {
-                    gr = 96; gg = 138; gb = 66; /* grama quente */
+                    gr = 78; gg = 112; gb = 56; /* grama quente */
                 } else {
-                    gr = 84; gg = 126; gb = 60;
+                    gr = 68; gg = 100; gb = 50;
                 }
                 if (!loaded) {
                     gr = (unsigned char)((gr + 120) / 2);
@@ -2093,6 +2448,24 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                 emit_quad(batch_road, vp, cam_pos, ox, oz - 3.0f,
                           ox + CHUNK_SIZE, oz + 3.0f, 0.02f,
                           92, 96, 106);
+                if (lod == MGE_LOD_DETAIL &&
+                    (ox + 8.0f - cam_pos.x) * (ox + 8.0f - cam_pos.x) +
+                    (oz + 8.0f - cam_pos.z) * (oz + 8.0f - cam_pos.z) <
+                    42.0f * 42.0f) {
+                    /* Meio-fio: tiras claras delimitando a rua. */
+                    emit_quad(batch_flat, vp, cam_pos, ox - 3.35f, oz,
+                              ox - 3.0f, oz + CHUNK_SIZE, 0.055f,
+                              196, 186, 166);
+                    emit_quad(batch_flat, vp, cam_pos, ox + 3.0f, oz,
+                              ox + 3.35f, oz + CHUNK_SIZE, 0.055f,
+                              186, 176, 158);
+                    emit_quad(batch_flat, vp, cam_pos, ox, oz - 3.35f,
+                              ox + CHUNK_SIZE, oz - 3.0f, 0.055f,
+                              196, 186, 166);
+                    emit_quad(batch_flat, vp, cam_pos, ox, oz + 3.0f,
+                              ox + CHUNK_SIZE, oz + 3.35f, 0.055f,
+                              186, 176, 158);
+                }
                 /* Faixas centrais tracejadas (so detalhe: longe
                  * ninguem ve e custava 8 quads por chunk). */
                 for (d = 0; d < (lod == MGE_LOD_DETAIL ? 4 : 0); d++) {
@@ -2112,7 +2485,7 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
             for (i = 0; i < buildings; i++) {
                 float bx, bz, half, height;
                 const unsigned char *col =
-                    palette[chunk_hash(cx, cz, i + 40) % 6];
+                    palette[chunk_hash(cx, cz, i + 40) % 8];
                 if (!building_params(cx, cz, i, buildings == 4,
                                      &bx, &bz, &half, &height)) {
                     continue; /* praca livre para o cubo */
@@ -2123,24 +2496,72 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                     continue; /* fora do frustum: nem desenha */
                 }
                 frustum_draw_count++;
-                /* Sombra projetada simples (sol de noroeste). */
-                if (buildings == 4) emit_quad(batch_flat, vp, cam_pos,
-                          bx - half + 0.8f, bz - half + 1.2f,
-                          bx + half + 2.7f, bz + half + 3.1f,
-                          0.035f, 74, 68, 60); /* sombra longa */
+                /* Sombra assada refinada: 3 camadas alpha na
+                 * direcao oposta ao sol (+x/+z), comprimento por
+                 * altura; borda externa some (sem quad duro). */
+                if (buildings == 4 &&
+                    (bx - cam_pos.x) * (bx - cam_pos.x) +
+                    (bz - cam_pos.z) * (bz - cam_pos.z) < 42.0f * 42.0f) {
+                    float sl = height * 0.42f;
+                    if (sl > 5.5f) sl = 5.5f;
+                    emit_quad_alpha(batch_alpha, vp, cam_pos,
+                        bx - half - sl, bz - half - sl * 0.72f,
+                        bx + half - sl * 0.25f, bz + half - sl * 0.18f,
+                        0.038f, 40, 38, 48, 26);
+                    emit_quad_alpha(batch_alpha, vp, cam_pos,
+                        bx - half - sl * 0.62f, bz - half - sl * 0.45f,
+                        bx + half - sl * 0.10f, bz + half - sl * 0.07f,
+                        0.042f, 40, 38, 48, 34);
+                    emit_quad_alpha(batch_alpha, vp, cam_pos,
+                        bx - half - sl * 0.30f, bz - half - sl * 0.22f,
+                        bx + half, bz + half,
+                        0.046f, 36, 34, 44, 44);
+                }
                 emit_box(batch, vp, cam_pos, bx, 0.0f, bz, half, height,
                          col[0], col[1], col[2]);
                 if (buildings == 4 &&
                     (bx - cam_pos.x) * (bx - cam_pos.x) +
-                    (bz - cam_pos.z) * (bz - cam_pos.z) < 32.0f * 32.0f) {
-                    /* Vitrine escura no terreo + parapeito. */
+                    (bz - cam_pos.z) * (bz - cam_pos.z) < 26.0f * 26.0f) {
+                    /* Densidade perto da camera: vitrine de vidro,
+                     * toldo/marquee, placa colorida, parapeito,
+                     * caixa d'agua/antena/AC no telhado. Longe, o
+                     * fog resolve (nada disso e emitido). */
+                    static const unsigned char sign_col[5][3] = {
+                        {206, 84, 64}, {52, 150, 158}, {228, 172, 64},
+                        {96, 170, 96}, {150, 110, 196}
+                    };
+                    const unsigned char *sc =
+                        sign_col[chunk_hash(cx, cz, i + 60) % 5];
+                    float d2 = (bx - cam_pos.x) * (bx - cam_pos.x) +
+                               (bz - cam_pos.z) * (bz - cam_pos.z);
                     emit_box(batch, vp, cam_pos, bx, 0.0f, bz,
-                             half + 0.06f, 2.3f, 52, 66, 84);
-                    if ((bx - cam_pos.x) * (bx - cam_pos.x) +
-                        (bz - cam_pos.z) * (bz - cam_pos.z) <
-                        24.0f * 24.0f) {
-                        emit_box(batch, vp, cam_pos, bx, height, bz,
-                                 half + 0.14f, 0.34f, 84, 82, 88);
+                             half + 0.06f, 2.3f, 104, 138, 168);
+                    /* Toldo+placa fundidos: faixa saliente colorida. */
+                    emit_box(batch_flat, vp, cam_pos, bx, 2.30f, bz,
+                             half + 0.34f, 0.58f, sc[0], sc[1], sc[2]);
+                    if (d2 < 20.0f * 20.0f) {
+                        if (chunk_hash(cx, cz, i + 70) % 3 == 0) {
+                            /* Caixa d'agua. */
+                            emit_box(batch_flat, vp, cam_pos,
+                                     bx - half * 0.4f, height + 0.3f,
+                                     bz - half * 0.4f, 0.55f, 1.0f,
+                                     120, 128, 140);
+                        } else if (chunk_hash(cx, cz, i + 70) % 3 == 1) {
+                            /* Antena. */
+                            emit_box(batch_flat, vp, cam_pos,
+                                     bx + half * 0.5f, height + 0.3f,
+                                     bz + half * 0.5f, 0.05f, 2.6f,
+                                     60, 62, 70);
+                            emit_box(batch_flat, vp, cam_pos,
+                                     bx + half * 0.5f, height + 2.5f,
+                                     bz + half * 0.5f, 0.42f, 0.06f,
+                                     60, 62, 70);
+                        } else {
+                            /* Ar-condicionado de telhado. */
+                            emit_box(batch_flat, vp, cam_pos,
+                                     bx, height + 0.3f, bz,
+                                     0.7f, 0.55f, 172, 174, 176);
+                        }
                     }
                 }
             }
@@ -2200,11 +2621,11 @@ static void emit_cones(batch_t *batch, const mge_mat4 *vp,
         emit_oriented_box(batch, vp, cam_pos,
             mge_vec3_make(cone->x, cone->y + 0.05f, cone->z),
             ax, up, az, 0.34f, 0.05f, 0.34f, 210, 90, 30);
-        for (layer = 0; layer < 3; layer++) {
-            float half = 0.30f - layer * 0.08f;
+        for (layer = 0; layer < 2; layer++) {
+            float half = 0.30f - layer * 0.13f;
             mge_vec3 c = mge_vec3_add(
                 mge_vec3_make(cone->x, cone->y + 0.12f, cone->z),
-                mge_vec3_scale(cup, 0.18f + layer * 0.26f));
+                mge_vec3_scale(cup, 0.20f + layer * 0.34f));
             if (layer == 1) {
                 emit_oriented_box(batch, vp, cam_pos, c, ax, cup, az,
                                   half, 0.13f, half, 245, 245, 245);
@@ -2359,7 +2780,8 @@ static void emit_smoke(batch_t *batch, const mge_mat4 *vp,
     }
 }
 
-static void emit_props(batch_t *batch, const mge_mat4 *vp,
+static void emit_props(batch_t *batch, batch_t *batch_alpha,
+                       const mge_mat4 *vp,
                        mge_vec3 cam_pos)
 {
     mge_vec3 up = mge_vec3_make(0, 1, 0);
@@ -2376,7 +2798,7 @@ static void emit_props(batch_t *batch, const mge_mat4 *vp,
             else if (side == 2) { x = -along; z = 32.0f + off; }
             else { x = -32.0f + off; z = -along; }
             if ((x - cam_pos.x) * (x - cam_pos.x) +
-                (z - cam_pos.z) * (z - cam_pos.z) > 48.0f * 48.0f ||
+                (z - cam_pos.z) * (z - cam_pos.z) > 36.0f * 36.0f ||
                 !box_visible(x, 2.5f, z, 1.6f, 3.0f, 1.6f)) {
                 continue;
             }
@@ -2402,6 +2824,12 @@ static void emit_props(batch_t *batch, const mge_mat4 *vp,
                     mge_vec3_make(x + dirx * 1.55f, 5.05f,
                                   z + dirz * 1.55f),
                     ax, up, az, 0.30f, 0.10f, 0.30f, 255, 226, 150);
+                emit_glow(batch_alpha, vp, cam_pos,
+                          mge_vec3_make(x + dirx * 1.55f, 5.05f,
+                                        z + dirz * 1.55f),
+                          1.15f, 255, 214, 140, 44);
+                emit_contact_shadow(batch_alpha, vp, cam_pos, x, z,
+                                    ax, az, 0.55f, 0.55f, 62);
                 /* Placa colorida no poste. */
                 emit_oriented_box(batch, vp, cam_pos,
                     mge_vec3_make(x, 3.6f, z), ax, up, az,
@@ -2409,13 +2837,13 @@ static void emit_props(batch_t *batch, const mge_mat4 *vp,
                     (i + side) % 4 == 0 ? 220 : 60,
                     (i + side) % 4 == 0 ? 90 : 140,
                     (i + side) % 4 == 0 ? 60 : 200);
-                /* Piscina de luz do poste no chao. */
-                emit_quad(batch, vp, cam_pos,
-                          x + dirx * 1.55f - 1.7f,
-                          z + dirz * 1.55f - 1.7f,
-                          x + dirx * 1.55f + 1.7f,
-                          z + dirz * 1.55f + 1.7f,
-                          0.04f, 150, 128, 84);
+                /* Piscina de luz do poste (alpha, sem borda dura). */
+                emit_quad_alpha(batch_alpha, vp, cam_pos,
+                          x + dirx * 1.55f - 1.9f,
+                          z + dirz * 1.55f - 1.9f,
+                          x + dirx * 1.55f + 1.9f,
+                          z + dirz * 1.55f + 1.9f,
+                          0.048f, 255, 214, 140, 30);
             } else {
                 /* Arvore: tronco inclinado + copa em 4 cachos
                  * rotacionados (nao cubo chapado), tons variados
@@ -2423,32 +2851,22 @@ static void emit_props(batch_t *batch, const mge_mat4 *vp,
                 mge_vec3 diag1 = mge_vec3_make(0.7071f, 0, 0.7071f);
                 mge_vec3 diag2 = mge_vec3_make(-0.7071f, 0, 0.7071f);
                 emit_oriented_box(batch, vp, cam_pos,
-                    mge_vec3_make(x, 1.1f, z), ax, up, az,
-                    0.17f, 1.1f, 0.10f, 96, 70, 48);
-                emit_oriented_box(batch, vp, cam_pos,
                     mge_vec3_make(x, 1.1f, z), diag1, up, diag2,
-                    0.17f, 1.1f, 0.10f, 84, 62, 44);
+                    0.17f, 1.1f, 0.17f, 96, 70, 48);
                 emit_oriented_box(batch, vp, cam_pos,
-                    mge_vec3_make(x, 1.1f, z), diag2, up, diag1,
-                    0.17f, 1.1f, 0.10f, 104, 78, 52);
+                    mge_vec3_make(x - 0.5f, 3.0f, z + 0.25f),
+                    diag1, up, diag2, 0.98f, 0.9f, 0.98f,
+                    56, 120, 56);
                 emit_oriented_box(batch, vp, cam_pos,
-                    mge_vec3_make(x - 0.55f, 2.9f, z + 0.3f),
-                    diag1, up, diag2, 0.95f, 0.85f, 0.95f,
-                    54, 116, 54);
+                    mge_vec3_make(x + 0.55f, 3.5f, z - 0.3f),
+                    diag2, up, diag1, 0.88f, 0.88f, 0.88f,
+                    72, 140, 64);
                 emit_oriented_box(batch, vp, cam_pos,
-                    mge_vec3_make(x + 0.6f, 3.2f, z - 0.35f),
-                    diag2, up, diag1, 0.9f, 0.9f, 0.9f,
-                    66, 132, 60);
-                emit_oriented_box(batch, vp, cam_pos,
-                    mge_vec3_make(x + 0.1f, 4.15f, z + 0.15f),
-                    diag1, up, diag2, 0.8f, 0.75f, 0.8f,
-                    92, 156, 70);
-                emit_oriented_box(batch, vp, cam_pos,
-                    mge_vec3_make(x - 0.2f, 4.9f, z - 0.1f),
-                    ax, up, az, 0.5f, 0.45f, 0.5f, 116, 172, 82);
-                /* Sombra da copa no chao. */
-                emit_quad(batch, vp, cam_pos, x - 0.6f, z - 0.4f,
-                          x + 2.2f, z + 2.4f, 0.04f, 56, 62, 48);
+                    mge_vec3_make(x, 4.5f, z),
+                    ax, up, az, 0.58f, 0.52f, 0.58f, 110, 168, 80);
+                /* Sombra suave da copa no chao. */
+                emit_contact_shadow(batch_alpha, vp, cam_pos, x, z,
+                                    ax, az, 1.85f, 1.85f, 78);
             }
         }
     }
@@ -2523,14 +2941,16 @@ static void emit_chunk_file(batch_t *batch, const mge_mat4 *vp,
                 &chunk_verts[chunk_indices[i + k]];
             /* Cor por direcao da normal: o chunk lido do disco
              * se distingue do mundo procedural na captura. */
-            unsigned char r, g, b;
+            unsigned char r, g, b, br, bg, bb;
             if (v->normal.y > 0.5f) {
-                r = 245; g = 240; b = 220;
+                br = 245; bg = 240; bb = 220;
             } else if (v->normal.x > 0.5f || v->normal.x < -0.5f) {
-                r = 240; g = 150; b = 60;
+                br = 240; bg = 150; bb = 60;
             } else {
-                r = 70; g = 200; b = 210;
+                br = 70; bg = 200; bb = 210;
             }
+            shade_rgb(br, bg, bb, v->normal.x, v->normal.y,
+                      v->normal.z, &r, &g, &b);
             tri[k] = ev(v->position.x + ox, v->position.y,
                         v->position.z + oz, v->u, v->v, r, g, b);
         }
@@ -3009,10 +3429,10 @@ static void sky_band(sprite_batch *batch, float y, float h,
     batch->slots[batch->count++] = c.xyz;
 }
 
-static void sky_rect(sprite_batch *batch, float x, float y,
-                     float w, float h,
-                     unsigned char r, unsigned char g,
-                     unsigned char b)
+static void sky_rect_a(sprite_batch *batch, float x, float y,
+                       float w, float h,
+                       unsigned char r, unsigned char g,
+                       unsigned char b, unsigned char alpha)
 {
     color_t color;
     xyz_t a, c;
@@ -3020,7 +3440,7 @@ static void sky_rect(sprite_batch *batch, float x, float y,
         return;
     }
     color.r = r; color.g = g; color.b = b;
-    color.a = 0x80; color.q = 1.0f;
+    color.a = alpha; color.q = 1.0f;
     a.x = (unsigned short)((GS_OX + x) * 16.0f);
     a.y = (unsigned short)((GS_OY + y) * 16.0f);
     a.z = 0;
@@ -3031,6 +3451,14 @@ static void sky_rect(sprite_batch *batch, float x, float y,
     batch->slots[batch->count++] = a.xyz;
     batch->slots[batch->count++] = color.rgbaq;
     batch->slots[batch->count++] = c.xyz;
+}
+
+static void sky_rect(sprite_batch *batch, float x, float y,
+                     float w, float h,
+                     unsigned char r, unsigned char g,
+                     unsigned char b)
+{
+    sky_rect_a(batch, x, y, w, h, r, g, b, 0x80);
 }
 
 static void draw_text(sprite_batch *batch, float x, float y, int scale,
@@ -3253,7 +3681,7 @@ int main(void)
     static mge_mesh cube;
     static mge_mesh tower;
     packet_t *packet;
-    prim_t prim_tex, prim_flat, prim_sprite;
+    prim_t prim_tex, prim_flat, prim_sprite, prim_alpha, prim_sprite_a;
     color_t prim_color;
     mge_world_grid grid;
     mge_hud_layout hud;
@@ -3261,7 +3689,7 @@ int main(void)
     float yaw = 1.5707963f, pitch = -0.22f;
     float angle_y = 0.0f, angle_x = 0.4f, speed = 0.02f;
     int current = 0;
-    int overlay_on = 1;
+    int overlay_on = 2; /* minimo; Select: debug/min/off */
     unsigned short prev_btns = 0xFFFF;
     u32 last_ticks, fps_ticks;
     int fps_frames = 0;
@@ -3328,7 +3756,7 @@ int main(void)
     mge_hud_layout_compute(SCREEN_W, SCREEN_H, &hud);
 
     grid.chunk_size = CHUNK_SIZE;
-    grid.detail_radius = 27.0f; /* trade-off nota8/perf: detalhe perto, simples+fog longe */
+    grid.detail_radius = 24.0f; /* trade-off nota8/perf: detalhe perto, simples+fog longe */
     grid.simple_radius = 64.0f;
 
     prim_tex.type = PRIM_TRIANGLE;
@@ -3342,12 +3770,17 @@ int main(void)
 
     prim_flat = prim_tex;
     prim_flat.mapping = DRAW_DISABLE;
+    prim_flat.blending = DRAW_DISABLE;
+    prim_alpha = prim_flat;
+    prim_alpha.blending = DRAW_ENABLE; /* so sombra/bloom */
 
     prim_sprite.type = PRIM_SPRITE;
     prim_sprite.shading = PRIM_SHADE_FLAT;
     prim_sprite.mapping = DRAW_DISABLE;
     prim_sprite.fogging = DRAW_DISABLE;
     prim_sprite.blending = DRAW_DISABLE;
+    prim_sprite_a = prim_sprite;
+    prim_sprite_a.blending = DRAW_ENABLE;
     prim_sprite.antialiasing = DRAW_DISABLE;
     prim_sprite.mapping_type = PRIM_MAP_ST;
     prim_sprite.colorfix = PRIM_UNFIXED;
@@ -3890,29 +4323,38 @@ int main(void)
                 e = e * 0.55f + t * 0.45f; /* pessego mais cedo */
                 sky_band(&sky, band * (SCREEN_H / 10.0f),
                          SCREEN_H / 10.0f + 1.0f,
-                         (unsigned char)(52 + (FOG_R - 52) * e),
-                         (unsigned char)(86 + (FOG_G - 86) * e),
-                         (unsigned char)(150 + (FOG_B - 150) * e));
+                         (unsigned char)(66 + (FOG_R - 66) * e),
+                         (unsigned char)(104 + (FOG_G - 104) * e),
+                         (unsigned char)(168 + (FOG_B - 168) * e));
             }
+            q += (sky.count + 1) / 2;
+            q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
+            q = draw_prim_start(q, 0, &prim_sprite_a, &prim_color);
+            sky.slots = (unsigned long long *)q;
+            sky.count = 0;
+            sky.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 256;
             /* Sol e nuvens (sprites de fundo, z=0 via sky_band
              * nao serve p/ retangulo livre: usa sprite_rect com
              * z maximo nao -- nuvens ficam atras do HUD mas na
              * frente do ceu; profundidade desligada nesta secao
              * e o mundo desenha depois por cima). */
             /* Sol baixo + bloom falso em camadas. */
-            sky_rect(&sky, 468, 18, 132, 132, 246, 176, 96);
-            sky_rect(&sky, 492, 42, 84, 84, 252, 204, 118);
-            sky_rect(&sky, 512, 62, 44, 44, 255, 238, 170);
-            sky_rect(&sky, 520, 70, 28, 28, 255, 250, 205);
+            sky_rect_a(&sky, 438, -12, 192, 192, 246, 176, 96, 34);
+            sky_rect_a(&sky, 468, 18, 132, 132, 248, 190, 108, 52);
+            sky_rect_a(&sky, 492, 42, 84, 84, 252, 210, 128, 78);
+            sky_rect_a(&sky, 512, 62, 44, 44, 255, 240, 178, 112);
+            sky_rect(&sky, 522, 72, 24, 24, 255, 252, 214);
             {
                 int c;
                 for (c = 0; c < 5; c++) {
                     float cx = fmodf((float)c * 173.0f +
                                      elapsed * 4.0f, 760.0f) - 60.0f;
                     float cy = 30.0f + (float)(c % 3) * 34.0f;
-                    sky_rect(&sky, cx, cy, 92, 16, 250, 214, 190);
-                    sky_rect(&sky, cx + 18, cy - 9, 54, 14,
-                                255, 232, 205);
+                    sky_rect_a(&sky, cx, cy, 92, 16, 250, 214, 190, 58);
+                    sky_rect_a(&sky, cx + 18, cy - 9, 54, 14,
+                               255, 232, 205, 72);
+                    sky_rect_a(&sky, cx + 8, cy + 12, 70, 8,
+                               238, 196, 172, 44);
                 }
             }
             q += (sky.count + 1) / 2;
@@ -3921,7 +4363,7 @@ int main(void)
 
         /* Mundo por material: grama, asfalto, fachada, flat. */
         {
-            batch_t b_ground, b_road, b_build, b_flat;
+            batch_t b_ground, b_road, b_build, b_flat, b_env, b_alpha;
             clutbuffer_t no_clut;
             int sec;
             b_ground.slots = ground_slots; b_ground.count = 0;
@@ -3931,13 +4373,17 @@ int main(void)
             b_build.slots = build_slots; b_build.count = 0;
             b_build.limit = 14000; b_build.textured = 1;
             b_flat.slots = flat_slots; b_flat.count = 0;
-            b_flat.limit = 10000; b_flat.textured = 0;
+            b_flat.limit = 12000; b_flat.textured = 0;
+            b_env.slots = env_slots; b_env.count = 0;
+            b_env.limit = 3000; b_env.textured = 1;
+            b_alpha.slots = alpha_slots; b_alpha.count = 0;
+            b_alpha.limit = 5000; b_alpha.textured = 0;
             emit_world(&b_ground, &b_road, &b_build, &b_flat,
-                       &vp, &grid, cam_pos);
+                       &b_alpha, &vp, &grid, cam_pos);
             emit_obstacles(&b_flat, &vp, cam_pos);
             emit_checkpoint_gate(&b_flat, &vp, cam_pos, elapsed);
             emit_cones(&b_flat, &vp, cam_pos);
-            emit_props(&b_flat, &vp, cam_pos);
+            emit_props(&b_flat, &b_alpha, &vp, cam_pos);
             {
                 /* Faixas de pedestre nos 4 cruzamentos do
                  * distrito de teste (flat, so perto). */
@@ -3973,7 +4419,7 @@ int main(void)
             }
             emit_smoke(&b_flat, &vp, cam_pos);
             emit_pedestrians(&b_flat, &vp, cam_pos);
-            emit_vehicle(&b_flat, &vp, cam_pos);
+            emit_vehicle(&b_flat, &b_env, &b_alpha, &vp, cam_pos);
             emit_character(&b_flat, &vp, cam_pos, elapsed);
 
             no_clut.address = 0;
@@ -3993,7 +4439,7 @@ int main(void)
                     lod.mipmap_select = LOD_MIPMAP_REGISTER;
                     lod.l = 0;
                     /* Bias negativo: mip so longe, perto nitido. */
-                    lod.k = sec == 2 ? -1.5f : -0.5f;
+                    lod.k = sec == 2 ? -1.6f : -0.8f;
                     if (sec == 2 && !tex_4bpp) {
                         lod.max_level = 0;
                         lod.min_filter = LOD_MIN_LINEAR;
@@ -4018,10 +4464,33 @@ int main(void)
                 q += (src->count + 1) / 2;
                 q = draw_prim_end(q, 3, DRAW_STQ2_REGLIST);
             }
+            /* Envmap do carro/vidro (textura compartilhada). */
+            {
+                lod_t lod;
+                lod.calculation = LOD_FORMULAIC;
+                lod.max_level = 0;
+                lod.mag_filter = LOD_MAG_LINEAR;
+                lod.min_filter = LOD_MIN_LINEAR;
+                lod.mipmap_select = LOD_MIPMAP_REGISTER;
+                lod.l = 0;
+                lod.k = 0.0f;
+                q = draw_texture_sampling(q, 0, &lod);
+            }
+            q = draw_texturebuffer(q, 0, &tex_env, &no_clut);
+            q = draw_prim_start(q, 0, &prim_tex, &prim_color);
+            memcpy(q, b_env.slots,
+                   (size_t)b_env.count * sizeof(unsigned long long));
+            q += (b_env.count + 1) / 2;
+            q = draw_prim_end(q, 3, DRAW_STQ2_REGLIST);
             q = draw_prim_start(q, 0, &prim_flat, &prim_color);
             memcpy(q, b_flat.slots,
                    (size_t)b_flat.count * sizeof(unsigned long long));
             q += (b_flat.count + 1) / 2;
+            q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
+            q = draw_prim_start(q, 0, &prim_alpha, &prim_color);
+            memcpy(q, b_alpha.slots,
+                   (size_t)b_alpha.count * sizeof(unsigned long long));
+            q += (b_alpha.count + 1) / 2;
             q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
         }
 
@@ -4114,6 +4583,11 @@ int main(void)
             snprintf(line, sizeof(line), "VOLTA %d  CP %d/5",
                      race.lap, race.next_checkpoint + 1);
             draw_text(&sprites, 466, 410, 2, 220, 220, 220, line);
+            snprintf(line, sizeof(line), "FPS %d MS %.1f E%.0f W%.0f",
+                     (int)(fps + 0.5f), work_ms,
+                     profiler.sections[0].average_ms,
+                     profiler.sections[1].average_ms);
+            draw_text(&sprites, 466, 424, 1, 150, 200, 160, line);
             q += (sprites.count + 1) / 2;
             q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
             q = draw_enable_tests(q, 0, &zbuffer);
@@ -4140,8 +4614,10 @@ int main(void)
             if (sprites.limit > BATCH_MAX_SLOTS) sprites.limit = BATCH_MAX_SLOTS;
 
             sprite_rect(&sprites, 6, 6, 420, 124, 8, 10, 18);
-            snprintf(line, sizeof(line), "FPS %d MS %.1f",
-                     (int)(fps + 0.5f), work_ms);
+            snprintf(line, sizeof(line), "FPS %d MS %.1f E%.0f W%.0f",
+                     (int)(fps + 0.5f), work_ms,
+                     profiler.sections[0].average_ms,
+                     profiler.sections[1].average_ms);
             draw_text(&sprites, 12, 10, 2, 120, 255, 140, line);
             snprintf(line, sizeof(line), "VU1 %s CHK %s AUD %s",
                      !vu_ready ? "FAIL" :

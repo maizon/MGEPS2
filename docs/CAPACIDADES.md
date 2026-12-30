@@ -1,4 +1,4 @@
-# MGEPS2 — capacidades (estado honesto 2026-12-30, ~73%)
+# MGEPS2 — capacidades (estado honesto 2026-12-30, ~73,5%)
 
 Meta: **totalmente capaz** como engine homebrew de mundo aberto
 de PS2 **e um pouco mais**, sem copiar código nem asset de
@@ -22,10 +22,14 @@ Legenda: ✅ provado · 🔨 existe, prova parcial · ⏳ planejado
 - ✅ GS double buffer 640x448, DMA GIF/VIF1, fog, céu
 - ✅ VU1 microprograma próprio (fallback CPU), VU0 macromode
   (COP2) em distâncias com contador no overlay
-- ✅ Materiais por textura + mipmapping seletivo (fachada
-  4bpp, asfalto, grama; níveis 32/16/8, bias de LOD)
-- ✅ Luz golden hour: tint quente/frio por face, sombra
-  assada longa, oclusão na base, bloom falso
+- ✅ Materiais por textura 128² + mipmapping seletivo
+  (fachada 4bpp, asfalto, calçada; níveis 64/32/16, bias LOD)
+- ✅ Luz Gouraud por vértice (ambiente hemisférico +
+  direcional quente com wrap + secundária fria do céu,
+  normais chanfradas/AO na base), sombra de contato alpha
+  suave, sombra assada em camadas alpha, envmap 128²
+  compartilhado no carro/vidro (UV pela normal), bloom
+  alpha dosado em farol/lanterna/poste/sol
 - ✅ Partículas (drift), props densos perto da câmera,
   faixas de pedestre, placas, postes com piscina de luz
 - ✅ Áudio SPU2 via audsrv do disco: beeps, motor por RPM,
@@ -34,11 +38,14 @@ Legenda: ✅ provado · 🔨 existe, prova parcial · ⏳ planejado
 - ✅ Câmera chase anti-prédio, HUD debug/mínimo/off (Select)
 - 🔨 Pad DualShock (código ligado; dirigir manual a confirmar)
 - 🔨 Save no memory card (melhor esforço, sem prova)
-- ⏳ Streaming contínuo via SMB no PS2 real, interiores,
+- ⏳ Streaming contínuo de chunk do disco (cdrom0) no alvo, interiores,
   tráfego/polícia, FMV decodificando no IPU, 16:9
 
 ## Honestidade de estado
-Nota visual nossa da vitrine: **~6/10** vs comercial PS2
-(meta 8, quem julga é o Maicon pelo print). 90% de paridade
-exige prova no PS2 real via SMB e as confirmações acima.
+Nota visual nossa da vitrine: **~7/10** vs comercial PS2
+(meta 8, quem julga é o Maicon pelo print). Decisão do
+Maicon (2026-12-30): **SMB fora** — alvo é a ISO via OPL
+como disco normal, streaming lendo de `cdrom0:` como jogo
+comercial; perfil padrão de mídia é DISCO/OPL. 90% exige
+prova no alvo (ARMSX2/OPL/PS2 real) e as confirmações acima.
 Só branch `main`.

@@ -1,6 +1,6 @@
 /*
  * Testes do modelo FMV/IPU (fmv_ipu.h): orcamento de bits no perfil
- * SMB honesto, GOP modelado, conversao YUV->RGB565, maquina de
+ * DISCO honesto, GOP modelado, conversao YUV->RGB565, maquina de
  * estados de decode por macroblocos com double buffer, drop/hold/
  * skip por sincronia A/V e degradacao honesta sob relogio de audio
  * com skew, decode lento e midia faminta.
@@ -15,8 +15,8 @@
 #include "mgeps2/fmv.h"
 #include "mgeps2/fmv_ipu.h"
 
-/* Perfil SMB honesto: 2,75 MiB/s sustentados (chunk_io.h). */
-#define SMB_BYTES_PER_SECOND (11u * 1024u * 1024u / 4u)
+/* Perfil DISCO honesto: 2,75 MiB/s sustentados (chunk_io.h). */
+#define DISCO_BYTES_PER_SECOND (11u * 1024u * 1024u / 4u)
 #define FRAME_DT_US 33333u /* 30 fps */
 
 static mge_ipu_pipeline pipe; /* grande: estatico, nao na pilha */
@@ -32,7 +32,7 @@ static mge_ipu_config base_config(void)
     config.track.width = 720;
     config.track.height = 480;
     config.track.fps_x100 = 3000;
-    config.budget_bytes_per_second = SMB_BYTES_PER_SECOND;
+    config.budget_bytes_per_second = DISCO_BYTES_PER_SECOND;
     config.margin_permille = MGE_FMV_DEFAULT_MARGIN_PERMILLE; /* 20% */
     config.mb_capacity_per_second = 60000u; /* assumido, provar no alvo */
     config.input_capacity_bytes = 1024u * 1024u;
@@ -48,7 +48,7 @@ static void test_budget_math(void)
     mge_ipu_config config = base_config();
     const mge_fmv_track *track = &config.track;
     uint32_t usable = mge_ipu_usable_bits_per_frame(
-        track, SMB_BYTES_PER_SECOND, MGE_FMV_DEFAULT_MARGIN_PERMILLE);
+        track, DISCO_BYTES_PER_SECOND, MGE_FMV_DEFAULT_MARGIN_PERMILLE);
     uint32_t avg = mge_ipu_avg_frame_bits(track);
 
     /* Geometria de macroblocos 16x16 em 720x480. */
@@ -66,13 +66,13 @@ static void test_budget_math(void)
      * por quadro a 30 fps = 615.164 bits. A faixa pede
      * 14.192.000/30 = 473.066 bits medios: cabe com folga.
      */
-    assert(mge_fmv_usable_bps(SMB_BYTES_PER_SECOND,
+    assert(mge_fmv_usable_bps(DISCO_BYTES_PER_SECOND,
                               MGE_FMV_DEFAULT_MARGIN_PERMILLE) ==
            18454937u);
     assert(usable == 18454937u * 100u / 3000u);
     assert(avg == 14192000u * 100u / 3000u);
     assert(avg < usable);
-    assert(mge_fmv_track_fits(track, SMB_BYTES_PER_SECOND,
+    assert(mge_fmv_track_fits(track, DISCO_BYTES_PER_SECOND,
                               MGE_FMV_DEFAULT_MARGIN_PERMILLE));
 
     /* Bits por macrobloco e taxa de macroblocos exigida. */
@@ -107,7 +107,7 @@ static void test_validation(void)
     config.track.fps_x100 = 0;
     assert(mge_ipu_validate_config(&config) == MGE_IPU_ERR_FPS);
     config = base_config();
-    config.track.video_bps = 20000000u; /* 20 Mbps nao cabe no SMB */
+    config.track.video_bps = 20000000u; /* 20 Mbps nao cabe no DISCO */
     assert(mge_ipu_validate_config(&config) ==
            MGE_IPU_ERR_BITRATE_BUDGET);
     config = base_config();
@@ -145,7 +145,7 @@ static void test_gop_model(void)
     assert(i_frame > p_frame && p_frame > b_frame);
     assert(mge_ipu_peak_frame_bytes(track) == i_frame);
     assert(i_frame * 8u > mge_ipu_usable_bits_per_frame(
-                              track, SMB_BYTES_PER_SECOND,
+                              track, DISCO_BYTES_PER_SECOND,
                               MGE_FMV_DEFAULT_MARGIN_PERMILLE));
     assert(config.input_capacity_bytes >= i_frame);
 
@@ -208,7 +208,7 @@ static uint32_t run_until_finished(uint32_t feed_per_tick,
 static void test_long_sync_exact(void)
 {
     mge_ipu_config config = base_config();
-    uint32_t feed_per_tick = SMB_BYTES_PER_SECOND / 30u; /* 96.119 B */
+    uint32_t feed_per_tick = DISCO_BYTES_PER_SECOND / 30u; /* 96.119 B */
     uint32_t ticks;
 
     assert(mge_ipu_init(&pipe, &config) == MGE_IPU_OK);
@@ -239,7 +239,7 @@ static void test_long_sync_exact(void)
 static void test_audio_skew(void)
 {
     mge_ipu_config config;
-    uint32_t feed_per_tick = SMB_BYTES_PER_SECOND / 30u;
+    uint32_t feed_per_tick = DISCO_BYTES_PER_SECOND / 30u;
     uint32_t ticks;
 
     /* Audio 0,5% rapido: drift acumula 300 ms em 60 s; o pipeline
@@ -290,7 +290,7 @@ static void test_slow_decode_and_starvation(void)
     config.mb_capacity_per_second = 20250u; /* metade de 40.500 */
     assert(mge_ipu_capacity_headroom_permille(&config) == 500);
     assert(mge_ipu_init(&pipe, &config) == MGE_IPU_OK);
-    ticks = run_until_finished(SMB_BYTES_PER_SECOND / 30u, 20000);
+    ticks = run_until_finished(DISCO_BYTES_PER_SECOND / 30u, 20000);
     printf("decode metade: ticks=%u apresentados=%u drops=%u skips=%u\n",
            ticks, pipe.stats.frames_presented, pipe.stats.frames_dropped,
            pipe.stats.frames_skipped);
@@ -350,7 +350,7 @@ static void test_decode_state_machine(void)
     while (pipe.state != MGE_IPU_FINISHED && ticks < 1000) {
         int s;
 
-        mge_ipu_tick(&pipe, 16666u, SMB_BYTES_PER_SECOND / 60u);
+        mge_ipu_tick(&pipe, 16666u, DISCO_BYTES_PER_SECOND / 60u);
         ticks++;
         if (mge_ipu_slot_state_at(&pipe, 0) != MGE_IPU_SLOT_EMPTY &&
             mge_ipu_slot_state_at(&pipe, 1) != MGE_IPU_SLOT_EMPTY) {
@@ -378,7 +378,7 @@ static void test_decode_state_machine(void)
     /* Pause congela relogio e apresentacao; feed continua entrando. */
     config = base_config();
     assert(mge_ipu_init(&pipe, &config) == MGE_IPU_OK);
-    run_until_finished(SMB_BYTES_PER_SECOND / 30u, 30);
+    run_until_finished(DISCO_BYTES_PER_SECOND / 30u, 30);
     assert(mge_ipu_pause(&pipe) == 1);
     {
         uint32_t presented = pipe.stats.frames_presented;

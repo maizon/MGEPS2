@@ -22,7 +22,7 @@
 ;
 ; Estado honesto: monta com dvp-as e e ligado ao ELF pelo main.c
 ; (upload via VIF1 no boot). Execucao so conta como prova rodando
-; no PCSX2/PS2 real, validacao do Maicon via SMB.
+; no PCSX2/PS2 real, validacao do Maicon via DISCO.
 
 	.vu
 	.align 4

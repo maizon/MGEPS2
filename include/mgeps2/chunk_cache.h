@@ -164,7 +164,7 @@ int mge_chunk_prefetch_fit_count(const mge_prefetch_request *requests,
  * Scheduler de banda com credito.
  *
  * Um chunk detalhe (ex.: 128 KiB) e maior que o orcamento de um frame
- * SMB (32 KiB no perfil, ~48 KiB a 2,75 MiB/s e 60 fps): liberar so o
+ * DISCO (32 KiB no perfil, ~48 KiB a 2,75 MiB/s e 60 fps): liberar so o
  * que cabe num frame travaria para sempre. Em vez disso o credito
  * acumula um orcamento por frame enquanto ha pedido pendente e um
  * pedido so libera quando o credito cobre o tamanho estimado dele.

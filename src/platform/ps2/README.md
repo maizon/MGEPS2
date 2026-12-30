@@ -9,4 +9,4 @@
 
 Pendente de prova no PCSX2/PS2 real: imagem na tela, pad lendo,
 fps medido, VU1 executando, áudio SPU2, save em memory card e
-leitura real de chunk por USB/SMB/HDD.
+leitura real de chunk por USB/DISCO/HDD.

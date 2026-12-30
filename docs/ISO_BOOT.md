@@ -103,16 +103,19 @@ deste documento como se fosse garantido.
    BIOS pedindo disco, o Fast Boot provavelmente não ficou ativo para
    esse jogo — confira o passo 4 antes de culpar a ISO.
 
-## OPL via SMB (PS2 real)
+## OPL como disco normal (decisão do Maicon, 2026-12-30)
 
-1. No compartilhamento SMB que o OPL já usa, coloque a ISO dentro da
-   pasta **`DVD`** na raiz do share.
-2. O nome do arquivo pode ser qualquer um com extensão `.iso`
-   (ex.: `mgeps2.iso`); quem manda é o `SYSTEM.CNF` de dentro da ISO,
-   que aponta para `MGES_001.00;1`.
-3. No OPL, abra a lista de jogos SMB e inicie a ISO. Se ela não
-   aparecer na lista, confira se está mesmo em `DVD/` no share e
-   atualize a lista do OPL.
+**SMB fora do jogo.** O alvo é rodar a ISO pelo OPL como um
+disco normal: a engine lê chunks/áudio de `cdrom0:` como um
+jogo comercial, sem depender de share de rede virar device
+para o ELF. O perfil de mídia padrão do núcleo é DISCO/OPL
+(`MGE_MEDIA_DISC`, orçamento conservador de 2,75 MiB/s).
+
+1. Coloque a ISO onde o OPL lê jogos (HD interno/USB, pasta
+   `DVD` conforme o modo), nome qualquer com `.iso`; quem
+   manda é o `SYSTEM.CNF` de dentro, apontando para
+   `MGES_001.00;1`.
+2. Inicie a ISO pela lista do OPL.
 
 Também aqui: caminho descrito, **boot ainda não provado** nesse alvo.
 

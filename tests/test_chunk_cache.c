@@ -7,8 +7,8 @@
 #include "mgeps2/chunk_cache.h"
 #include "mgeps2/math3d.h"
 
-/* Perfil SMB honesto (ver chunk_io.h): 2,75 MiB/s, detalhe 110 m. */
-#define SMB_BYTES_PER_SECOND (11u * 1024u * 1024u / 4u)
+/* Perfil DISCO honesto (ver chunk_io.h): 2,75 MiB/s, detalhe 110 m. */
+#define DISCO_BYTES_PER_SECOND (11u * 1024u * 1024u / 4u)
 #define DETAIL_BYTES (128u * 1024u)
 #define SIMPLE_BYTES (32u * 1024u)
 
@@ -151,12 +151,12 @@ static void test_prefetch_plan(void)
     uint64_t total = 0;
 
     grid.chunk_size = 32.0f;
-    grid.detail_radius = 110.0f; /* raio SMB */
+    grid.detail_radius = 110.0f; /* raio DISCO */
     grid.simple_radius = 220.0f;
     mge_chunk_cache_init(&cache, 8u * 1024u * 1024u);
 
     count = mge_chunk_prefetch_plan(&cache, &grid, viewer, east, 4.0f,
-                                    SMB_BYTES_PER_SECOND,
+                                    DISCO_BYTES_PER_SECOND,
                                     DETAIL_BYTES, SIMPLE_BYTES,
                                     plan, MGE_PREFETCH_MAX);
     assert(count > 10);
@@ -184,7 +184,7 @@ static void test_prefetch_plan(void)
         }
         total += plan[i].estimated_bytes;
     }
-    assert(total <= (uint64_t)SMB_BYTES_PER_SECOND * 4u);
+    assert(total <= (uint64_t)DISCO_BYTES_PER_SECOND * 4u);
 
     /* Residente nao duplica; detalhe residente cobre pedido simples. */
     {
@@ -202,7 +202,7 @@ static void test_prefetch_plan(void)
         assert(mge_chunk_cache_insert(&cache, simple_cx, simple_cz,
                                       MGE_LOD_DETAIL, DETAIL_BYTES));
         count = mge_chunk_prefetch_plan(&cache, &grid, viewer, east, 4.0f,
-                                        SMB_BYTES_PER_SECOND,
+                                        DISCO_BYTES_PER_SECOND,
                                         DETAIL_BYTES, SIMPLE_BYTES,
                                         plan, MGE_PREFETCH_MAX);
         assert(!plan_has(plan, count, 4, 0, MGE_LOD_DETAIL));
@@ -212,7 +212,7 @@ static void test_prefetch_plan(void)
 
     /* Banda curta no horizonte corta a lista (mas mantem o urgente). */
     count = mge_chunk_prefetch_plan(NULL, &grid, viewer, east, 0.1f,
-                                    SMB_BYTES_PER_SECOND,
+                                    DISCO_BYTES_PER_SECOND,
                                     DETAIL_BYTES, SIMPLE_BYTES,
                                     plan, MGE_PREFETCH_MAX);
     assert(count >= 1);
@@ -220,12 +220,12 @@ static void test_prefetch_plan(void)
     for (i = 0; i < count; i++) {
         total += plan[i].estimated_bytes;
     }
-    assert(count == 1 || total <= SMB_BYTES_PER_SECOND / 10u);
+    assert(count == 1 || total <= DISCO_BYTES_PER_SECOND / 10u);
 
     /* Parado: prefetch vira a vizinhanca radial, sem lado proibido. */
     count = mge_chunk_prefetch_plan(NULL, &grid, viewer,
                                     mge_vec3_make(0.0f, 0.0f, 0.0f), 2.0f,
-                                    SMB_BYTES_PER_SECOND,
+                                    DISCO_BYTES_PER_SECOND,
                                     DETAIL_BYTES, SIMPLE_BYTES,
                                     plan, MGE_PREFETCH_MAX);
     assert(plan_has(plan, count, -2, 0, MGE_LOD_DETAIL));
@@ -250,10 +250,10 @@ static void test_scheduler(void)
         requests[i].estimated_bytes = DETAIL_BYTES;
     }
 
-    /* Orcamento por frame derivado da vazao SMB a 60 fps. */
-    frame_budget = mge_chunk_prefetch_frame_budget(SMB_BYTES_PER_SECOND, 60);
-    assert(frame_budget == SMB_BYTES_PER_SECOND / 60u);
-    assert(mge_chunk_prefetch_frame_budget(SMB_BYTES_PER_SECOND, 0) == 0);
+    /* Orcamento por frame derivado da vazao DISCO a 60 fps. */
+    frame_budget = mge_chunk_prefetch_frame_budget(DISCO_BYTES_PER_SECOND, 60);
+    assert(frame_budget == DISCO_BYTES_PER_SECOND / 60u);
+    assert(mge_chunk_prefetch_frame_budget(DISCO_BYTES_PER_SECOND, 0) == 0);
 
     /* Fit estatico nunca estoura o orcamento dado. */
     assert(mge_chunk_prefetch_fit_count(requests, 4, DETAIL_BYTES * 2u,
@@ -291,8 +291,8 @@ static void test_scheduler(void)
 
 /*
  * Simulacao longa: observador a 16 m/s (57,6 km/h) atravessando 200
- * chunks de 32 m, grade SMB (detalhe 110 m), chunk detalhe de 128 KiB
- * e simples de 32 KiB, cache de 8 MiB, banda SMB com scheduler por
+ * chunks de 32 m, grade DISCO (detalhe 110 m), chunk detalhe de 128 KiB
+ * e simples de 32 KiB, cache de 8 MiB, banda DISCO com scheduler por
  * frame. Miss = chunk que entra no raio de detalhe sem estar
  * residente (pop-in). Com prefetch o plano olha 5 s a frente; sem
  * prefetch so pede o que ja entrou no raio (demanda reativa). A banda
@@ -328,7 +328,7 @@ static sim_result simulate(int use_prefetch)
     mge_chunk_cache_init(&cache, 8u * 1024u * 1024u);
     mge_prefetch_scheduler_init(
         &scheduler,
-        mge_chunk_prefetch_frame_budget(SMB_BYTES_PER_SECOND, 60));
+        mge_chunk_prefetch_frame_budget(DISCO_BYTES_PER_SECOND, 60));
     memset(seen, 0, sizeof(seen));
     memset(&result, 0, sizeof(result));
 
@@ -427,7 +427,7 @@ static sim_result simulate(int use_prefetch)
         if (use_prefetch) {
             request_count = mge_chunk_prefetch_plan(
                 &cache, &grid, viewer, velocity, 5.0f,
-                SMB_BYTES_PER_SECOND, DETAIL_BYTES, SIMPLE_BYTES,
+                DISCO_BYTES_PER_SECOND, DETAIL_BYTES, SIMPLE_BYTES,
                 requests, MGE_PREFETCH_MAX);
         } else {
             /* Demanda reativa: so o que ja entrou no raio e falta. */
@@ -488,7 +488,7 @@ static void test_simulation(void)
     sim_result demand = simulate(0);
     sim_result prefetch = simulate(1);
 
-    printf("simulacao 200 chunks a 16 m/s, SMB 2,75 MiB/s, cache 8 MiB:\n");
+    printf("simulacao 200 chunks a 16 m/s, DISCO 2,75 MiB/s, cache 8 MiB:\n");
     printf("  sem prefetch: needed=%d misses=%d (apos warmup=%d) "
            "stall_frames=%d/%d evictions=%u loaded=%.2f MiB\n",
            demand.needed, demand.misses, demand.misses_after_warmup,

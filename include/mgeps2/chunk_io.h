@@ -9,7 +9,7 @@
 /*
  * Formato binario proprio de chunk de mundo (arquivo .mgck), versao 1.
  * Codigo original da MGEPS2, pensado para leitura em midia lenta
- * (USB/SMB/HDD no PS2): header fixo, secoes contiguas, sem ponteiros,
+ * (USB/DISCO/HDD no PS2): header fixo, secoes contiguas, sem ponteiros,
  * sem alocacao dinamica. Todos os inteiros e floats sao little-endian
  * (ordem nativa do EE), gravados byte a byte para o formato ser
  * identico no PC e no console.
@@ -154,19 +154,19 @@ const char *mge_chunk_status_text(mge_chunk_status status);
 /*
  * Perfis de midia: quanto da para ler e ate onde vale detalhar.
  * Valores estimados e conservadores para o PS2: USB 1.1 e o gargalo
- * classico, SMB (rede) fica no meio, HDD interno e o mais rapido.
+ * classico, DISCO (ISO/OPL via cdrom0:, perfil padrao) fica no meio, HDD interno e o mais rapido.
  * frame_budget_bytes limita a leitura por frame (tick) para o
  * streaming nao travar o jogo: 1 tick = 1 frame a 60 Hz.
  */
 typedef enum {
     MGE_MEDIA_USB = 0,
-    MGE_MEDIA_SMB = 1,
+    MGE_MEDIA_DISC = 1,
     MGE_MEDIA_HDD = 2,
     MGE_MEDIA_COUNT = 3
 } mge_media_kind;
 
 typedef struct {
-    const char *name;              /* "USB", "SMB", "HDD" */
+    const char *name;              /* "USB", "DISCO", "HDD" */
     uint32_t bytes_per_second;     /* vazao estimada sustentada */
     float detail_radius_m;         /* raio de detalhe recomendado */
     uint32_t frame_budget_bytes;   /* maximo lido por frame/tick */

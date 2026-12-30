@@ -8,9 +8,10 @@ vender jogo autoral um dia.
 
 | Asset | Origem | Licença | Uso |
 | --- | --- | --- | --- |
-| Textura de fachada 64x64 (janelas, sujeira, variação) | Procedural, gerada em `src/platform/ps2/main.c` (`upload_texture`) | Própria do projeto | Prédios, 4bpp via `.mgtx` + CLUT, mipmap 32/16/8 |
-| Textura de asfalto 64x64 (grão, manchas, trinca) | Procedural, idem | Própria | Ruas, RGBA32, mipmap 32/16/8 |
-| Textura grama/calçada 64x64 (ruído, juntas) | Procedural, idem | Própria | Chão/calçada, RGBA32, mipmap 32/16/8 |
+| Textura de fachada 128x128 (janela c/ moldura/travessa/persiana/reflexo, peitoril, sujeira, AC) | Procedural, gerada em `src/platform/ps2/main.c` (`upload_texture`) | Própria do projeto | Prédios, 4bpp via `.mgtx` + CLUT, mipmap 64/32/16 |
+| Textura de asfalto 128x128 (grão, agregado, óleo, remendo, trinca, junta) | Procedural, idem | Própria | Ruas, RGBA32, mipmap 64/32/16 |
+| Textura calçada/grama 128x128 (placas c/ bevel, junta, sujeira, mato) | Procedural, idem | Própria | Chão/calçada, RGBA32, mipmap 64/32/16 |
+| Envmap 128x128 (céu→horizonte pêssego, sol, silhuetas) | Procedural, idem | Própria | Carro/vidro, UV pela normal do vértice |
 | `assets/chunk0.obj` (monumento em arco, 8 caixas) | Gerado por script do projeto | Própria | Convertido p/ `.mgck` por `tools/chunk_tool.py`, lido de `cdrom0:\CHUNK0.MGC;1` |
 | Geometria da cena de teste (prédios, carro, árvores, postes, cones, pedestres) | Procedural/determinística em código | Própria | Vitrine da engine, não é jogo final |
 | Fonte 5x7 do overlay/HUD | Desenhada no projeto (`main.c`) | Própria | Debug/HUD |

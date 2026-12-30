@@ -7,7 +7,7 @@
 /*
  * Limites defensivos do prefetch: raio ou trajeto absurdos nao podem
  * virar um laco gigante num frame. Os valores reais sao muito menores
- * (SMB: detalhe 110 m; horizonte de poucos segundos a velocidade de
+ * (DISCO: detalhe 110 m; horizonte de poucos segundos a velocidade de
  * veiculo anda centenas de metros).
  */
 #define MGE_PREFETCH_MAX_RADIUS_M 8192.0f

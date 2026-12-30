@@ -236,45 +236,45 @@ static void test_invalid_counts_rejected(void)
 static void test_media_profiles_ordered(void)
 {
     const mge_media_profile *usb = mge_media_profile_get(MGE_MEDIA_USB);
-    const mge_media_profile *smb = mge_media_profile_get(MGE_MEDIA_SMB);
+    const mge_media_profile *disc = mge_media_profile_get(MGE_MEDIA_DISC);
     const mge_media_profile *hdd = mge_media_profile_get(MGE_MEDIA_HDD);
 
-    assert(usb != NULL && smb != NULL && hdd != NULL);
+    assert(usb != NULL && disc != NULL && hdd != NULL);
     assert(strcmp(usb->name, "USB") == 0);
-    assert(strcmp(smb->name, "SMB") == 0);
+    assert(strcmp(disc->name, "DISCO") == 0);
     assert(strcmp(hdd->name, "HDD") == 0);
 
-    /* USB < SMB < HDD em tudo que importa para streaming. */
-    assert(usb->bytes_per_second < smb->bytes_per_second);
-    assert(smb->bytes_per_second < hdd->bytes_per_second);
-    assert(usb->detail_radius_m < smb->detail_radius_m);
-    assert(smb->detail_radius_m < hdd->detail_radius_m);
-    assert(usb->frame_budget_bytes < smb->frame_budget_bytes);
-    assert(smb->frame_budget_bytes < hdd->frame_budget_bytes);
+    /* USB < DISCO < HDD em tudo que importa para streaming. */
+    assert(usb->bytes_per_second < disc->bytes_per_second);
+    assert(disc->bytes_per_second < hdd->bytes_per_second);
+    assert(usb->detail_radius_m < disc->detail_radius_m);
+    assert(disc->detail_radius_m < hdd->detail_radius_m);
+    assert(usb->frame_budget_bytes < disc->frame_budget_bytes);
+    assert(disc->frame_budget_bytes < hdd->frame_budget_bytes);
 
     /* Orcamento por frame nao pode passar da vazao de um frame. */
     assert(usb->frame_budget_bytes * 60u <= usb->bytes_per_second);
-    assert(smb->frame_budget_bytes * 60u <= smb->bytes_per_second);
+    assert(disc->frame_budget_bytes * 60u <= disc->bytes_per_second);
     assert(hdd->frame_budget_bytes * 60u <= hdd->bytes_per_second);
 
     /*
-     * SMB honesto (caminho real do dono): 2,75 MiB/s sustentados,
+     * DISCO honesto (caminho real do dono): 2,75 MiB/s sustentados,
      * raio de detalhe de 110 m e 32 KiB por frame. Chunk a 60 Hz usa
      * 1,875 MiB/s e sobra margem para audio/FMV e variacao da rede.
      */
-    assert(smb->bytes_per_second == 11u * 1024u * 1024u / 4u);
-    assert(smb->bytes_per_second >= 5u * 1024u * 1024u / 2u);
-    assert(smb->bytes_per_second <= 3u * 1024u * 1024u);
-    assert(smb->detail_radius_m == 110.0f);
-    assert(smb->frame_budget_bytes == 32u * 1024u);
-    assert(smb->frame_budget_bytes * 60u < smb->bytes_per_second);
+    assert(disc->bytes_per_second == 11u * 1024u * 1024u / 4u);
+    assert(disc->bytes_per_second >= 5u * 1024u * 1024u / 2u);
+    assert(disc->bytes_per_second <= 3u * 1024u * 1024u);
+    assert(disc->detail_radius_m == 110.0f);
+    assert(disc->frame_budget_bytes == 32u * 1024u);
+    assert(disc->frame_budget_bytes * 60u < disc->bytes_per_second);
 
     assert(mge_media_profile_get((mge_media_kind)99) == NULL);
     assert(mge_media_estimated_seconds(hdd, hdd->bytes_per_second) == 1.0f);
     assert(mge_media_estimated_seconds(usb, usb->bytes_per_second * 2u) ==
            2.0f);
-    printf("perfis USB<SMB<HDD ok (USB %u B/s, SMB %u B/s, HDD %u B/s)\n",
-           usb->bytes_per_second, smb->bytes_per_second,
+    printf("perfis USB<DISCO<HDD ok (USB %u B/s, DISCO %u B/s, HDD %u B/s)\n",
+           usb->bytes_per_second, disc->bytes_per_second,
            hdd->bytes_per_second);
 }
 
@@ -320,8 +320,8 @@ static void test_read_simulator(void)
     assert(job.ticks_elapsed == expected_ticks);
     assert(job.bytes_read == total);
 
-    /* Cancelamento congela o job. SMB le 32 KiB por tick. */
-    assert(mge_chunk_read_start(&job, MGE_MEDIA_SMB, 0, 0, 500000u) == 1);
+    /* Cancelamento congela o job. DISCO le 32 KiB por tick. */
+    assert(mge_chunk_read_start(&job, MGE_MEDIA_DISC, 0, 0, 500000u) == 1);
     assert(mge_chunk_read_tick(&job) == MGE_CHUNK_READ_READING);
     assert(job.bytes_read == 32u * 1024u);
     mge_chunk_read_cancel(&job);

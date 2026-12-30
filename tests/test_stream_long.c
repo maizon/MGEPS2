@@ -1,5 +1,5 @@
 /*
- * Simulacao longa deterministica de streaming no perfil SMB honesto.
+ * Simulacao longa deterministica de streaming no perfil DISCO honesto.
  *
  * Perfil (chunk_io.h): vazao sustentada de 2,75 MiB/s, raio de
  * detalhe de 110 m, orcamento de leitura de 32 KiB por frame a
@@ -43,8 +43,8 @@
 #include "mgeps2/chunk_io.h"
 #include "mgeps2/math3d.h"
 
-#define SMB_BYTES_PER_SECOND (11u * 1024u * 1024u / 4u) /* 2,75 MiB/s */
-#define FRAME_BUDGET_BYTES (32u * 1024u)                /* perfil SMB */
+#define DISCO_BYTES_PER_SECOND (11u * 1024u * 1024u / 4u) /* 2,75 MiB/s */
+#define FRAME_BUDGET_BYTES (32u * 1024u)                /* perfil DISCO */
 #define DETAIL_BYTES (128u * 1024u)
 #define SIMPLE_BYTES (32u * 1024u)
 #define CACHE_BUDGET_BYTES (8u * 1024u * 1024u)
@@ -206,7 +206,7 @@ static sim_result simulate(const segment *segments, int segment_count,
     long frame = 0;
 
     grid.chunk_size = 32.0f;
-    grid.detail_radius = 110.0f; /* raio SMB */
+    grid.detail_radius = 110.0f; /* raio DISCO */
     grid.simple_radius = 220.0f;
     mge_chunk_cache_init(&cache, CACHE_BUDGET_BYTES);
     mge_prefetch_scheduler_init(&scheduler, FRAME_BUDGET_BYTES);
@@ -331,7 +331,7 @@ static sim_result simulate(const segment *segments, int segment_count,
 
         request_count = mge_chunk_prefetch_plan(
             &cache, &grid, viewer, velocity, HORIZON_SECONDS,
-            SMB_BYTES_PER_SECOND, DETAIL_BYTES, SIMPLE_BYTES, requests,
+            DISCO_BYTES_PER_SECOND, DETAIL_BYTES, SIMPLE_BYTES, requests,
             MGE_PREFETCH_MAX);
         released = mge_prefetch_scheduler_release(&scheduler, requests,
                                                   request_count, NULL);

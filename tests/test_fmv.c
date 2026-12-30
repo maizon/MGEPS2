@@ -8,7 +8,7 @@
 
 /*
  * Testes do player de FMV: estados, relogio, selecao de faixa dentro
- * do orcamento SMB, buffer de streaming, skip e sincronia A/V.
+ * do orcamento DISCO, buffer de streaming, skip e sincronia A/V.
  * Nada aqui decodifica video: e so a logica (o IPU faz o resto no PS2).
  */
 
@@ -45,12 +45,12 @@ static void test_track_validation(void)
 
 static void test_default_tracks_and_selection(void)
 {
-    const mge_media_profile *smb = mge_media_profile_get(MGE_MEDIA_SMB);
+    const mge_media_profile *disc = mge_media_profile_get(MGE_MEDIA_DISC);
     const mge_media_profile *usb = mge_media_profile_get(MGE_MEDIA_USB);
     int count = mge_fmv_default_track_count();
     int i;
 
-    assert(smb != NULL && usb != NULL);
+    assert(disc != NULL && usb != NULL);
     assert(count == 5);
     assert(mge_fmv_default_track(-1) == NULL);
     assert(mge_fmv_default_track(count) == NULL);
@@ -65,22 +65,22 @@ static void test_default_tracks_and_selection(void)
     }
 
     /*
-     * SMB honesto: 2,75 MiB/s com margem de 20% deixa ~18,45 Mb/s
+     * DISCO honesto: 2,75 MiB/s com margem de 20% deixa ~18,45 Mb/s
      * utilizaveis, entao a melhor faixa (6,192 Mb/s) cabe com folga
      * para a rede variar e para audio/FMV nao brigarem com chunk.
      */
-    assert(mge_fmv_usable_bps(smb->bytes_per_second,
+    assert(mge_fmv_usable_bps(disc->bytes_per_second,
                               MGE_FMV_DEFAULT_MARGIN_PERMILLE) ==
            18454937u);
     assert(mge_fmv_track_fits(mge_fmv_default_track(0),
-                              smb->bytes_per_second,
+                              disc->bytes_per_second,
                               MGE_FMV_DEFAULT_MARGIN_PERMILLE) == 1);
     {
         mge_fmv_track tracks[5];
         for (i = 0; i < count; i++) {
             tracks[i] = *mge_fmv_default_track(i);
         }
-        assert(mge_fmv_select_track(tracks, count, smb->bytes_per_second,
+        assert(mge_fmv_select_track(tracks, count, disc->bytes_per_second,
                                     MGE_FMV_DEFAULT_MARGIN_PERMILLE) == 0);
         /* USB (750 KiB/s, ~4,9 Mb/s uteis) desce um degrau. */
         assert(mge_fmv_select_track(tracks, count, usb->bytes_per_second,
@@ -91,16 +91,16 @@ static void test_default_tracks_and_selection(void)
         /* Orcamento miseravel: nenhuma faixa cabe. */
         assert(mge_fmv_select_track(tracks, count, 100000u,
                                     MGE_FMV_DEFAULT_MARGIN_PERMILLE) == -1);
-        assert(mge_fmv_select_track(NULL, count, smb->bytes_per_second,
+        assert(mge_fmv_select_track(NULL, count, disc->bytes_per_second,
                                     MGE_FMV_DEFAULT_MARGIN_PERMILLE) == -1);
-        assert(mge_fmv_select_track(tracks, 0, smb->bytes_per_second,
+        assert(mge_fmv_select_track(tracks, 0, disc->bytes_per_second,
                                     MGE_FMV_DEFAULT_MARGIN_PERMILLE) == -1);
     }
 
     /* Margem zero usa tudo; margem total nao usa nada. */
-    assert(mge_fmv_usable_bps(smb->bytes_per_second, 0u) == 23068672u);
-    assert(mge_fmv_usable_bps(smb->bytes_per_second, 1000u) == 0u);
-    assert(mge_fmv_usable_bps(smb->bytes_per_second, 5000u) == 0u);
+    assert(mge_fmv_usable_bps(disc->bytes_per_second, 0u) == 23068672u);
+    assert(mge_fmv_usable_bps(disc->bytes_per_second, 1000u) == 0u);
+    assert(mge_fmv_usable_bps(disc->bytes_per_second, 5000u) == 0u);
     printf("escada padrao e selecao por orcamento ok\n");
 }
 
@@ -121,7 +121,7 @@ static void test_selection_unsorted_and_invalid(void)
 
 static void test_buffer_math(void)
 {
-    const mge_media_profile *smb = mge_media_profile_get(MGE_MEDIA_SMB);
+    const mge_media_profile *disc = mge_media_profile_get(MGE_MEDIA_DISC);
 
     /* 774.000 bytes/s: 2 s de video = 1.548.000 bytes. */
     assert(mge_fmv_bytes_for_ms(&track_hd, 2000u) == 1548000u);
@@ -142,13 +142,13 @@ static void test_buffer_math(void)
     assert(mge_fmv_recommended_buffer_bytes(NULL, 2000u, 0u, 0u) == 0u);
 
     /*
-     * Pre-buffer em SMB: sobram 2.883.584 - 774.000 = 2.109.584 B/s
+     * Pre-buffer em DISCO: sobram 2.883.584 - 774.000 = 2.109.584 B/s
      * alem do consumo, entao juntar 2 s de video leva ~734 ms mesmo
      * com o video ja tocando.
      */
-    assert(smb != NULL);
+    assert(disc != NULL);
     assert(mge_fmv_fill_time_ms(&track_hd, 2000u,
-                                smb->bytes_per_second) == 734u);
+                                disc->bytes_per_second) == 734u);
     /* Orcamento igual ou menor que o consumo: nunca enche. */
     assert(mge_fmv_fill_time_ms(&track_hd, 2000u, 774000u) == UINT32_MAX);
     assert(mge_fmv_fill_time_ms(&track_hd, 2000u, 100000u) == UINT32_MAX);

@@ -11,7 +11,7 @@
  * O que isto E: uma maquina de estados testavel no host do caminho
  * que a cutscene pre-renderizada vai percorrer no alvo:
  *
- *   midia (SMB) -> buffer de entrada (VBV) -> decode por macroblocos
+ *   midia (DISCO) -> buffer de entrada (VBV) -> decode por macroblocos
  *   16x16 -> double buffer de frames YUV -> conversao YUV->RGB565 ->
  *   apresentacao sincronizada pelo relogio de audio (master), com
  *   drop de quadro atrasado, hold de quadro adiantado e skip de
@@ -27,7 +27,7 @@
  *
  * No alvo, quem decodifica e o IPU do PS2 via libmpeg/DMA e quem
  * apresenta e o GS; este modelo existe para provar ANTES, no PC,
- * que a faixa escolhida cabe na vazao SMB honesta (2,75 MiB/s com
+ * que a faixa escolhida cabe na vazao DISCO honesta (2,75 MiB/s com
  * margem), que o buffer de entrada segura o pico do quadro I, que
  * a taxa de macroblocos pedida e a que a configuracao assume, e
  * que a sincronia A/V se mantem (ou degrada com drops contados,
@@ -79,7 +79,7 @@ typedef enum {
 
 typedef struct {
     mge_fmv_track track;              /* faixa (ver fmv.h) */
-    uint32_t budget_bytes_per_second; /* vazao da midia (SMB: 2,75 MiB/s) */
+    uint32_t budget_bytes_per_second; /* vazao da midia (DISCO: 2,75 MiB/s) */
     uint32_t margin_permille;         /* margem reservada (200 = 20%) */
     uint32_t mb_capacity_per_second;  /* decode assumido, macroblocos/s */
     uint32_t input_capacity_bytes;    /* buffer de entrada (VBV) */

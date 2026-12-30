@@ -455,11 +455,11 @@ const char *mge_chunk_status_text(mge_chunk_status status)
 
 /*
  * Estimativas conservadoras de midia no PS2. A ordem importa:
- * USB < SMB < HDD em vazao, raio de detalhe e orcamento por frame.
+ * USB < DISCO < HDD em vazao, raio de detalhe e orcamento por frame.
  * O orcamento por frame fica bem abaixo de bytes_per_second/60 para
  * sobrar CPU para o jogo enquanto o chunk chega.
  *
- * SMB e o caminho real do dono e o numero honesto dele e ~2,5 a
+ * DISCO (ISO via OPL, leitura de cdrom0:) e o alvo do dono, sem share de rede virar device; orcamento conservador e o numero honesto dele e ~2,5 a
  * 3 MB/s sustentados (nao os 5 MB/s otimistas de antes): perfil em
  * 2,75 MiB/s, raio de detalhe de 110 m e 32 KiB por frame. A 60 Hz
  * isso le no maximo 1,875 MiB/s de chunk, sobrando ~0,875 MiB/s do
@@ -467,7 +467,7 @@ const char *mge_chunk_status_text(mge_chunk_status status)
  */
 static const mge_media_profile mge_media_profiles[MGE_MEDIA_COUNT] = {
     { "USB", 750u * 1024u, 90.0f, 8u * 1024u },
-    { "SMB", 11u * 1024u * 1024u / 4u, 110.0f, 32u * 1024u },
+    { "DISCO", 11u * 1024u * 1024u / 4u, 110.0f, 32u * 1024u },
     { "HDD", 18u * 1024u * 1024u, 260.0f, 128u * 1024u }
 };
 

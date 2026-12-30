@@ -175,10 +175,10 @@ int main(void)
         printf("vehicle step x%d: %.2f ms\n", iterations, now_ms() - start);
     }
 
-    /* FMV: selecao de faixa na escada padrao dentro do orcamento SMB. */
+    /* FMV: selecao de faixa na escada padrao dentro do orcamento DISCO. */
     {
         mge_fmv_track tracks[5];
-        const mge_media_profile *smb = mge_media_profile_get(MGE_MEDIA_SMB);
+        const mge_media_profile *disc = mge_media_profile_get(MGE_MEDIA_DISC);
         int chosen = 0;
         for (i = 0; i < mge_fmv_default_track_count(); i++) {
             tracks[i] = *mge_fmv_default_track(i);
@@ -187,7 +187,7 @@ int main(void)
         for (i = 0; i < iterations; i++) {
             chosen += mge_fmv_select_track(
                 tracks, mge_fmv_default_track_count(),
-                smb->bytes_per_second, MGE_FMV_DEFAULT_MARGIN_PERMILLE);
+                disc->bytes_per_second, MGE_FMV_DEFAULT_MARGIN_PERMILLE);
         }
         sink += (float)chosen;
         printf("fmv select track x%d: %.2f ms\n", iterations,
