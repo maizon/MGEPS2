@@ -16,10 +16,10 @@ Sem prova, não conta. É a regra ECC da casa.
 | Câmera e culling | 5 | 2,5 | Matrizes, frustum, projeção — usados no ELF | Câmera livre no alvo |
 | Memória e VRAM | 5 | 2,5 | Arena + alocador de VRAM testados | Orçamento em cena real |
 | Input | 4 | 2,0 | Estado abstrato + pad no ELF (não provado) | DualShock lido no alvo |
-| Ferramentas (conversor + orçamento) | 5 | 2,5 | chunk_tool gera/valida .mgck com orçamento | Converter malha externa, ISO |
+| Ferramentas (conversor + orçamento) | 5 | 3,0 | chunk_tool gera/valida .mgck, converte OBJ, orçamento | Texturas, ISO |
 | HUD, menus e save | 4 | 2,0 | Layout, radar, menu, save com checksum | HUD desenhado e memory card no alvo |
 
-**Total honesto: ~42%** (41,5 pontos). O teto sem prova no alvo é 50%:
+**Total honesto: ~42%** (42,0 pontos). O teto sem prova no alvo é 50%:
 tudo que falta para 90% depende de rodar o ELF no PCSX2/PS2 real,
 medir fps, ligar o VU1, áudio no SPU2, save no memory card e leitura
 real de mídia. Nenhum percentual acima disso é honesto antes disso.

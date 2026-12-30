@@ -1,7 +1,7 @@
 # Build para o PS2 (EE). Requer PS2DEV/PS2SDK no ambiente.
 EE_BIN = build/mgeps2.elf
 EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o
-EE_LIBS = -ldraw -lgraph -lpacket -ldma -lpad -lm
+EE_LIBS = -ldraw -lgraph -lpacket -ldma -lpad -lmc -lm
 EE_INCS += -Iinclude
 
 all: $(EE_BIN)

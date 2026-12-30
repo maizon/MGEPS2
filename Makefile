@@ -15,6 +15,8 @@ test: build/test_core build/test_systems build/test_chunk_io build/test_anim_veh
 	python3 tools/chunk_tool.py /tmp/mgeps2_chunk_teste.bin > /dev/null
 	python3 tools/chunk_tool.py --check /tmp/mgeps2_chunk_teste.bin > /dev/null
 	./build/test_chunk_io /tmp/mgeps2_chunk_teste.bin
+	python3 tools/chunk_tool.py --obj tests/cubo.obj /tmp/mgeps2_cubo.mgck > /dev/null
+	./build/test_chunk_io /tmp/mgeps2_cubo.mgck > /dev/null
 
 build/test_chunk_io: tests/test_chunk_io.c $(CORE_SRC)
 	mkdir -p build

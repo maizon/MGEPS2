@@ -180,6 +180,62 @@ def generate_test_chunk(coord_x, coord_z, grid):
     )
 
 
+def convert_obj(coord_x, coord_z, obj_text):
+    """Converte malha Wavefront OBJ (v/vt/f) para chunk .mgck.
+
+    Triangula faces em leque, normal flat por triangulo, um colisor
+    AABB com os limites da malha. Sem asset embutido: o OBJ e do usuario.
+    """
+    positions = []
+    uvs = []
+    vertices = []
+    indices = []
+    for line in obj_text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "v" and len(parts) >= 4:
+            positions.append(tuple(float(v) for v in parts[1:4]))
+        elif parts[0] == "vt" and len(parts) >= 3:
+            uvs.append((float(parts[1]), float(parts[2])))
+        elif parts[0] == "f" and len(parts) >= 4:
+            corners = []
+            for token in parts[1:]:
+                fields = token.split("/")
+                vi = int(fields[0]) - 1
+                ti = int(fields[1]) - 1 if len(fields) > 1 and fields[1] else -1
+                if vi < 0 or vi >= len(positions):
+                    raise ValueError("indice de vertice fora da faixa: %s" % token)
+                corners.append((vi, ti))
+            for k in range(1, len(corners) - 1):
+                tri = (corners[0], corners[k], corners[k + 1])
+                a = positions[tri[0][0]]
+                b = positions[tri[1][0]]
+                c = positions[tri[2][0]]
+                ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+                vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+                nx = uy * vz - uz * vy
+                ny = uz * vx - ux * vz
+                nz = ux * vy - uy * vx
+                length = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                for vi, ti in tri:
+                    u, v = uvs[ti] if 0 <= ti < len(uvs) else (0.0, 0.0)
+                    pos = positions[vi]
+                    indices.append(len(vertices))
+                    vertices.append(
+                        (pos[0], pos[1], pos[2],
+                         nx / length, ny / length, nz / length, u, v)
+                    )
+    if not vertices:
+        raise ValueError("OBJ sem faces validas")
+    xs = [v[0] for v in vertices]
+    ys = [v[1] for v in vertices]
+    zs = [v[2] for v in vertices]
+    colliders = [(min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))]
+    return build_chunk_bytes(coord_x, coord_z, vertices, indices,
+                             colliders, FLAG_STATIC)
+
+
 class ChunkError(Exception):
     pass
 
@@ -330,6 +386,11 @@ def main(argv):
         default=33,
         help="vertices por lado da grade de teste (padrao 33)",
     )
+    parser.add_argument(
+        "--obj",
+        metavar="ARQUIVO.obj",
+        help="converte malha OBJ do usuario para chunk .mgck",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -349,8 +410,12 @@ def main(argv):
         return 0
 
     try:
-        data = generate_test_chunk(args.cx, args.cz, args.grid)
-    except ValueError as error:
+        if args.obj:
+            with open(args.obj, "r") as handle:
+                data = convert_obj(args.cx, args.cz, handle.read())
+        else:
+            data = generate_test_chunk(args.cx, args.cz, args.grid)
+    except (ValueError, OSError) as error:
         print("erro: %s" % error, file=sys.stderr)
         return 1
     # Autochecagem: o que a ferramenta gera, ela mesma valida.

@@ -12,6 +12,8 @@
 #include <graph.h>
 #include <gs_psm.h>
 #include <kernel.h>
+#include <fcntl.h>
+#include <libmc.h>
 #include <libpad.h>
 #include <loadfile.h>
 #include <math.h>
@@ -20,6 +22,7 @@
 
 #include "mgeps2/camera.h"
 #include "mgeps2/mesh.h"
+#include "mgeps2/save.h"
 
 #define SCREEN_W 512
 #define SCREEN_H 448
@@ -105,6 +108,40 @@ static void init_pad(void)
     }
 }
 
+/* Save no memory card (melhor esforco): X no pad grava o slot 0.
+ * Sem cartao, falha em silencio e o programa continua. */
+static void save_to_memory_card(float angle_y)
+{
+    mge_save_data data;
+    unsigned char bytes[MGE_SAVE_SIZE];
+    int size, ret, fd;
+
+    SifLoadModule("rom0:MCMAN", 0, NULL);
+    SifLoadModule("rom0:MCSERV", 0, NULL);
+    if (mcInit(MC_TYPE_MC) < 0) {
+        return;
+    }
+    mcMkDir(0, 0, "MGEPS2");
+    mcSync(0, NULL, &ret);
+
+    mge_save_init(&data, 0);
+    data.position = mge_vec3_make(angle_y, 0.0f, 0.0f);
+    data.health = 100;
+    size = mge_save_serialize(&data, bytes, MGE_SAVE_SIZE);
+    if (size != MGE_SAVE_SIZE) {
+        return;
+    }
+    mcOpen(0, 0, "MGEPS2/save.bin", O_CREAT | O_WRONLY);
+    mcSync(0, NULL, &fd);
+    if (fd < 0) {
+        return;
+    }
+    mcWrite(fd, bytes, size);
+    mcSync(0, NULL, &ret);
+    mcClose(fd);
+    mcSync(0, NULL, &ret);
+}
+
 static mge_mat4 rotation_yx(float ay, float ax)
 {
     mge_mat4 ry = mge_mat4_identity();
@@ -174,6 +211,9 @@ int main(void)
                 }
                 if ((~buttons.btns) & PAD_TRIANGLE) {
                     speed = 0.0f;
+                }
+                if ((~buttons.btns) & PAD_CROSS) {
+                    save_to_memory_card(angle_y);
                 }
             }
         }
