@@ -1,0 +1,31 @@
+CC ?= gcc
+CFLAGS ?= -std=c99 -Wall -Wextra -Werror -O2 -Iinclude
+
+CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c
+
+.PHONY: test bench clean ps2-check
+
+test: build/test_core
+	./build/test_core
+
+build/test_core: tests/test_core.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_core.c $(CORE_SRC) -lm -o $@
+
+# Fase 2: compilar para o PS2 exige a toolchain PS2SDK instalada.
+ps2-check:
+	@if [ -z "$$PS2DEV" ]; then \
+		echo "PS2DEV nao definido: instale a toolchain PS2SDK (fase 2 do roadmap)"; \
+		exit 1; \
+	fi
+	@echo "PS2DEV=$$PS2DEV"
+
+clean:
+	rm -rf build
+
+bench: build/bench_core
+	./build/bench_core
+
+build/bench_core: tests/bench_core.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/bench_core.c $(CORE_SRC) -lm -o $@
