@@ -45,3 +45,20 @@ até explicar ou corrigir (ver `GARANTIA_ECC.md`).
 
 Nenhum caminho quente mudou nesta rodada (só constantes do perfil SMB
 e módulos novos); as variações acima são ruído de medição no PC.
+
+## 2026-12-30 — rodada batching/cache/save/ferramentas
+
+| Teste | Resultado | Nota |
+| --- | --- | --- |
+| arena alloc x200000 | 0,55 ms | sem regressão |
+| culling x200000 | 2,57 ms | sem regressão |
+| chunk priority x200000 | 2,25 ms | sem regressão |
+| stream fill/drain x1562 | 11,34 ms | sem regressão |
+| skinning 10000 verts x20 | 11,19 ms | variação de máquina |
+| astar 64x64 x200 | 19,25 ms | sem regressão |
+| mixer 8 canais 1s x20 | 10,63 ms | sem regressão |
+| vehicle step x200000 | 19,46 ms | sem regressão |
+| fmv select/clock x200000 | 2,62 / 1,25 ms | sem regressão |
+| render queue 1024 cull/sort x200 | 18,11 ms | novo (9 batches médios) |
+| transform+fog 24 verts x20000 | 11,84 ms | novo |
+| prefetch sim 200 chunks | misses pós-warmup 1330 -> 0 | simulação, não benchmark de CPU |

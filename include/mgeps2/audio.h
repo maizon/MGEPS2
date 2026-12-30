@@ -18,11 +18,15 @@ typedef struct {
     int active;             /* 1 = canal tocando */
     float volume;           /* 0..1 */
     float pan;              /* -1 esquerda, 0 centro, 1 direita */
+    int priority;           /* maior = mais importante (musica > passo) */
+    unsigned int started;   /* sequencia de inicio, p/ roubar o mais velho */
 } mge_audio_channel;
 
 typedef struct {
     mge_audio_channel channels[MGE_AUDIO_MAX_CHANNELS];
     float master_volume;    /* 0..1, aplicado apos a soma dos canais */
+    unsigned int sequence;  /* contador de inicios */
+    int stolen;             /* canais roubados por prioridade */
 } mge_audio_mixer;
 
 void mge_audio_mixer_init(mge_audio_mixer *mixer);
@@ -32,6 +36,13 @@ void mge_audio_mixer_init(mge_audio_mixer *mixer);
  * os argumentos forem invalidos. volume e limitado a 0..1 e pan a -1..1. */
 int mge_audio_play(mge_audio_mixer *mixer, const int16_t *samples,
                    int length, float volume, float pan, int loop);
+
+/* Como mge_audio_play, com prioridade. Se todos os canais estiverem
+ * ocupados, rouba o de menor prioridade (empate: o mais velho) se a
+ * nova prioridade for maior; senao retorna -1 sem tocar em nada. */
+int mge_audio_play_priority(mge_audio_mixer *mixer, const int16_t *samples,
+                            int length, float volume, float pan, int loop,
+                            int priority);
 
 void mge_audio_stop(mge_audio_mixer *mixer, int channel);
 void mge_audio_stop_all(mge_audio_mixer *mixer);
@@ -70,5 +81,12 @@ int mge_audio_ring_push(mge_audio_ring *ring, const int16_t *in, int frames);
  * pedido, completa com silencio e soma a falta aos contadores de
  * underrun. Retorna quantos quadros reais foram lidos. */
 int mge_audio_ring_pull(mge_audio_ring *ring, int16_t *out, int frames);
+
+/* Streaming de musica: mistura do mixer direto para o ring ate ele
+ * encher ou `max_frames` acabar. E o que o loop do jogo chama por
+ * frame para manter o SPU2 alimentado sem travar. Retorna quadros
+ * produzidos. */
+int mge_audio_stream_pump(mge_audio_mixer *mixer, mge_audio_ring *ring,
+                          int max_frames);
 
 #endif

@@ -24,7 +24,16 @@ Layout (little-endian, header de 40 bytes):
 Uso:
   python3 tools/chunk_tool.py /tmp/chunk_teste.bin
   python3 tools/chunk_tool.py --check /tmp/chunk_teste.bin
+  python3 tools/chunk_tool.py --budget /tmp/chunk_teste.bin
+  python3 tools/chunk_tool.py --budget modelo.obj --max-ram-bytes 524288
+  python3 tools/chunk_tool.py --report /tmp/chunk_teste.bin
   python3 tools/chunk_tool.py --cx 3 --cz -2 --grid 33 saida.bin
+
+--budget valida limites configuraveis (RAM do chunk, VRAM de textura
+estimada, vertices, indices, colisores e tempo de carga na midia
+escolhida, SMB por padrao) e sai != 0 listando cada estouro.
+--report resume a cena (bounds, contagens, bytes por secao,
+densidade e tempo de streaming por midia).
 """
 
 import argparse
@@ -54,6 +63,26 @@ MEDIA_PROFILES = [
     ("SMB", 11 * 1024 * 1024 // 4, 110.0, 32 * 1024),
     ("HDD", 18 * 1024 * 1024, 260.0, 128 * 1024),
 ]
+MEDIA_BY_NAME = {profile[0]: profile for profile in MEDIA_PROFILES}
+
+# Orcamento padrao por chunk, coerente com o PS2 (32 MB RAM / 4 MB VRAM)
+# e com o perfil SMB (2,75 MiB/s) como midia alvo de streaming:
+# - RAM 1 MiB/chunk deixa espaco para engine + grade de chunks residentes;
+# - VRAM 512 KiB/chunk para textura (o resto da VRAM vai para framebuffer/Z);
+# - 16384 vertices (512 KiB) + 49152 indices (192 KiB) + 512 colisores
+#   (12 KiB) somam ~716 KiB, dentro do teto de RAM acima;
+# - carga em ate 0,5 s via SMB (~1,375 MiB a 2,75 MiB/s).
+BUDGET_DEFAULT_MAX_RAM_BYTES = 1 * 1024 * 1024
+BUDGET_DEFAULT_MAX_VRAM_BYTES = 512 * 1024
+BUDGET_DEFAULT_MAX_VERTICES = 16384
+BUDGET_DEFAULT_MAX_INDICES = 49152
+BUDGET_DEFAULT_MAX_COLLIDERS = 512
+BUDGET_DEFAULT_MAX_LOAD_SECONDS = 0.5
+BUDGET_DEFAULT_MEDIA = "SMB"
+# Textura estimada: um atlas por chunk quando ha UVs em uso.
+BUDGET_DEFAULT_TEXTURE_WIDTH = 256
+BUDGET_DEFAULT_TEXTURE_HEIGHT = 256
+BUDGET_DEFAULT_TEXTURE_BYTES_PER_PIXEL = 4
 
 HEADER_STRUCT = struct.Struct("<4sHHiiIIIIII")
 assert HEADER_STRUCT.size == HEADER_BYTES, HEADER_STRUCT.size
@@ -290,6 +319,28 @@ def parse_and_validate(data):
             "lixo depois do chunk: %d bytes, declarado %d"
             % (len(data), total_bytes)
         )
+    # Secoes dentro do arquivo, na ordem e sem sobreposicao: cada secao
+    # precisa comecar onde a anterior termina e terminar dentro do
+    # total declarado (e, portanto, dentro do arquivo ja conferido).
+    sections = []
+    offset = HEADER_BYTES
+    for name, count, item_bytes in (
+        ("vertices", vertex_count, VERTEX_BYTES),
+        ("indices", index_count, INDEX_BYTES),
+        ("colisores", collider_count, COLLIDER_BYTES),
+    ):
+        end = offset + count * item_bytes
+        if offset < HEADER_BYTES or end < offset or end > total_bytes:
+            raise ChunkError(
+                "secao %s fora do arquivo: bytes %d..%d, total %d"
+                % (name, offset, end, total_bytes)
+            )
+        sections.append((name, offset, end))
+        offset = end
+    if offset != total_bytes:
+        raise ChunkError(
+            "secoes terminam em %d, total declarado %d" % (offset, total_bytes)
+        )
 
     zeroed = bytearray(data)
     zeroed[32:36] = b"\x00\x00\x00\x00"
@@ -302,26 +353,46 @@ def parse_and_validate(data):
     if flags & ~FLAGS_KNOWN:
         raise ChunkError("flags desconhecidas: 0x%08X" % flags)
 
-    offset = HEADER_BYTES
+    # Conteudo: posicoes, normais e UVs finitos (sem NaN/inf), indices
+    # dentro da faixa de vertices e colisores finitos com min <= max.
+    # UV fora de 0..1 e permitido (tiling); so o nao-finito e rejeitado.
+    vertex_names = ("posicao.x", "posicao.y", "posicao.z",
+                    "normal.x", "normal.y", "normal.z", "uv.u", "uv.v")
+    section_offsets = {name: start for name, start, _end in sections}
+    vertices = []
+    base = section_offsets["vertices"]
     for i in range(vertex_count):
-        vertex = VERTEX_STRUCT.unpack_from(data, offset + i * VERTEX_BYTES)
-        if not all(math.isfinite(value) for value in vertex):
-            raise ChunkError("vertice %d com float nao finito" % i)
-    offset += vertex_count * VERTEX_BYTES
+        vertex = VERTEX_STRUCT.unpack_from(data, base + i * VERTEX_BYTES)
+        for component, value in enumerate(vertex):
+            if not math.isfinite(value):
+                raise ChunkError(
+                    "vertice %d com %s nao finito (NaN/inf): %r"
+                    % (i, vertex_names[component], value)
+                )
+        vertices.append(vertex)
+    indices = []
+    base = section_offsets["indices"]
     for i in range(index_count):
-        (index,) = INDEX_STRUCT.unpack_from(data, offset + i * INDEX_BYTES)
+        (index,) = INDEX_STRUCT.unpack_from(data, base + i * INDEX_BYTES)
         if index >= vertex_count:
             raise ChunkError(
                 "indice %d fora da faixa: %d >= %d vertices"
                 % (i, index, vertex_count)
             )
-    offset += index_count * INDEX_BYTES
+        indices.append(index)
+    colliders = []
+    base = section_offsets["colisores"]
     for i in range(collider_count):
-        box = COLLIDER_STRUCT.unpack_from(data, offset + i * COLLIDER_BYTES)
-        if not all(math.isfinite(value) for value in box):
-            raise ChunkError("colisor %d com float nao finito" % i)
+        box = COLLIDER_STRUCT.unpack_from(data, base + i * COLLIDER_BYTES)
+        for component, value in enumerate(box):
+            if not math.isfinite(value):
+                raise ChunkError(
+                    "colisor %d com componente %d nao finito (NaN/inf): %r"
+                    % (i, component, value)
+                )
         if box[0] > box[3] or box[1] > box[4] or box[2] > box[5]:
             raise ChunkError("colisor %d com min > max" % i)
+        colliders.append(box)
 
     return {
         "coord_x": coord_x,
@@ -332,6 +403,10 @@ def parse_and_validate(data):
         "total_bytes": total_bytes,
         "checksum": checksum,
         "flags": flags,
+        "vertices": vertices,
+        "indices": indices,
+        "colliders": colliders,
+        "sections": sections,
     }
 
 
@@ -368,16 +443,243 @@ def print_budget_report(info):
         )
 
 
+def estimate_texture_vram_bytes(info, texture_width, texture_height,
+                                bytes_per_pixel, mipmaps=True):
+    """VRAM de textura estimada: um atlas por chunk, se houver UV em uso.
+
+    O .mgck nao guarda textura; a estimativa assume um atlas de
+    texture_width x texture_height (padrao 256x256, 4 B/px) com cadeia
+    de mipmaps completa (+1/3). Sem UV em uso (todos 0,0), estima 0.
+    """
+    if texture_width <= 0 or texture_height <= 0 or bytes_per_pixel <= 0:
+        return 0
+    uv_used = any(vertex[6] != 0.0 or vertex[7] != 0.0
+                  for vertex in info.get("vertices", []))
+    if not uv_used:
+        return 0
+    base = texture_width * texture_height * bytes_per_pixel
+    if mipmaps:
+        return (base * 4 + 2) // 3  # teto de base * 4/3
+    return base
+
+
+def media_load_seconds(total_bytes, media_name):
+    return total_bytes / MEDIA_BY_NAME[media_name][1]
+
+
+def evaluate_budget(info, limits):
+    """Compara o chunk com os limites; devolve (metricas, estouros).
+
+    metricas: lista de (nome, valor, limite, unidade) na ordem de
+    exibicao. estouros: lista de textos, um por limite excedido
+    (todos sao listados, nao so o primeiro).
+    """
+    texture_vram = estimate_texture_vram_bytes(
+        info, limits["texture_width"], limits["texture_height"],
+        limits["texture_bytes_per_pixel"], limits["mipmaps"])
+    load_seconds = media_load_seconds(info["total_bytes"], limits["media"])
+    metrics = [
+        ("RAM do chunk", info["total_bytes"], limits["max_ram_bytes"], "bytes"),
+        ("VRAM de textura estimada", texture_vram,
+         limits["max_vram_bytes"], "bytes"),
+        ("vertices", info["vertex_count"], limits["max_vertices"], ""),
+        ("indices", info["index_count"], limits["max_indices"], ""),
+        ("colisores", info["collider_count"], limits["max_colliders"], ""),
+        ("tempo de carga %s" % limits["media"], load_seconds,
+         limits["max_load_seconds"], "s"),
+    ]
+    violations = []
+    for name, value, limit, unit in metrics:
+        if value > limit:
+            violations.append(
+                "%s: %s%s acima do limite de %s%s (excesso de %s%s)"
+                % (name, _format_metric(value), (" " + unit) if unit else "",
+                   _format_metric(limit), (" " + unit) if unit else "",
+                   _format_metric(value - limit), (" " + unit) if unit else ""))
+    return metrics, violations
+
+
+def _format_metric(value):
+    if isinstance(value, float):
+        return "%.6g" % value
+    return "%d" % value
+
+
+def print_budget_validation(info, limits, source):
+    """Relatorio de orcamento completo; devolve a lista de estouros."""
+    metrics, violations = evaluate_budget(info, limits)
+    print("budget: %s" % source)
+    print_budget_report(info)
+    print(
+        "  textura estimada: atlas %dx%d, %d B/px, mipmaps %s"
+        % (limits["texture_width"], limits["texture_height"],
+           limits["texture_bytes_per_pixel"],
+           "sim" if limits["mipmaps"] else "nao"))
+    for name, value, limit, unit in metrics:
+        status = "ESTOURO" if value > limit else "ok"
+        percent = 100.0 * value / limit if limit else 0.0
+        print(
+            "  %-26s: %s%s / limite %s%s (%.1f%%) %s"
+            % (name, _format_metric(value), (" " + unit) if unit else "",
+               _format_metric(limit), (" " + unit) if unit else "",
+               percent, status))
+    print(
+        "  contexto PS2: RAM total %d bytes (32 MB), VRAM total %d bytes (4 MB)"
+        % (RAM_TOTAL, VRAM_TOTAL))
+    if violations:
+        print("budget FALHOU: %d estouro(s)" % len(violations))
+        for violation in violations:
+            print("  ESTOURO: %s" % violation)
+    else:
+        print("budget ok: dentro de todos os limites")
+    return violations
+
+
+def print_scene_report(info, source):
+    """Resumo da cena: bounds, contagens, secoes, densidade, streaming."""
+    vertices = info.get("vertices", [])
+    colliders = info.get("colliders", [])
+    triangles = info["index_count"] // 3
+    print("report: %s" % source)
+    print(
+        "chunk (%d, %d) flags=0x%08X checksum=0x%08X"
+        % (info["coord_x"], info["coord_z"], info["flags"], info["checksum"]))
+    print("  vertices : %d" % info["vertex_count"])
+    print("  indices  : %d" % info["index_count"])
+    print("  triangulos: %d" % triangles)
+    print("  colisores: %d" % info["collider_count"])
+    total = info["total_bytes"]
+    print("  bytes por secao:")
+    print("    header   : %d bytes (%.1f%%)" % (HEADER_BYTES, 100.0 * HEADER_BYTES / total))
+    for name, start, end in info.get("sections", []):
+        size = end - start
+        print("    %-9s: %d bytes (%.1f%%, offset %d..%d)"
+              % (name, size, 100.0 * size / total, start, end))
+    print("    total    : %d bytes (%.1f KiB)" % (total, total / 1024.0))
+    if vertices:
+        mins = [min(v[axis] for v in vertices) for axis in range(3)]
+        maxs = [max(v[axis] for v in vertices) for axis in range(3)]
+        sizes = [maxs[axis] - mins[axis] for axis in range(3)]
+        for axis, label in enumerate("xyz"):
+            print("  bounds %s: %.3f .. %.3f (%.3f m)"
+                  % (label, mins[axis], maxs[axis], sizes[axis]))
+        print("  centro   : (%.3f, %.3f, %.3f)"
+              % tuple((mins[a] + maxs[a]) / 2.0 for a in range(3)))
+        footprint = sizes[0] * sizes[2]
+        if footprint > 0:
+            print("  area XZ  : %.3f m2" % footprint)
+            print("  densidade: %.4f triangulos/m2" % (triangles / footprint))
+            print("             %.4f vertices/m2"
+                  % (info["vertex_count"] / footprint))
+        else:
+            print("  densidade: n/a (area XZ nula)")
+    else:
+        print("  bounds   : n/a (sem vertices)")
+        print("  densidade: n/a (sem vertices)")
+    if colliders:
+        cmin = [min(box[axis] for box in colliders) for axis in range(3)]
+        cmax = [max(box[axis + 3] for box in colliders) for axis in range(3)]
+        print("  bounds colisores: (%.3f, %.3f, %.3f) .. (%.3f, %.3f, %.3f)"
+              % (cmin[0], cmin[1], cmin[2], cmax[0], cmax[1], cmax[2]))
+    print("  streaming estimado:")
+    for name, bytes_per_second, radius, frame_budget in MEDIA_PROFILES:
+        ticks = (total + frame_budget - 1) // frame_budget
+        print(
+            "    %-3s: %.4f s (%.2f MiB/s, %d ticks de %d B/frame, raio %.0f m)"
+            % (name, total / bytes_per_second,
+               bytes_per_second / (1024.0 * 1024.0), ticks,
+               frame_budget, radius))
+
+
+def load_chunk_info(path, coord_x=0, coord_z=0, allow_obj=True):
+    """Le um .mgck (validando) ou converte um OBJ em memoria e valida.
+
+    Devolve (info, rotulo_da_fonte). Erro de formato = ChunkError;
+    erro de leitura/conversao = OSError/ValueError.
+    """
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data.startswith(MAGIC):
+        return parse_and_validate(data), path
+    # Nao e .mgck: tenta OBJ (extensao ou conteudo textual com v/f).
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    looks_obj = allow_obj and (path.lower().endswith(".obj") or (
+        text is not None
+        and any(line.split()[:1] in (["v"], ["f"])
+                for line in text.splitlines())))
+    if looks_obj and text is not None:
+        converted = convert_obj(coord_x, coord_z, text)
+        return parse_and_validate(converted), "%s (OBJ convertido)" % path
+    # Deixa o validador dar a mensagem de formato (magic etc.).
+    return parse_and_validate(data), path
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         description="Gera/valida chunk de teste da MGEPS2 (.mgck)"
     )
-    parser.add_argument("path", help="arquivo de saida (ou de entrada com --check)")
     parser.add_argument(
+        "path",
+        help="arquivo de saida (ou de entrada com --check/--budget/--report)")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--check",
         action="store_true",
-        help="valida o arquivo existente (magic, versao, tamanhos, checksum)",
+        help="valida o arquivo existente (magic, versao, tamanhos, checksum, "
+             "secoes, indices e floats finitos)",
     )
+    modes.add_argument(
+        "--budget",
+        action="store_true",
+        help="valida o orcamento de um .mgck ou OBJ; sai != 0 listando "
+             "cada estouro",
+    )
+    modes.add_argument(
+        "--report",
+        action="store_true",
+        help="resume a cena de um .mgck (bounds, contagens, secoes, "
+             "densidade, streaming por midia)",
+    )
+    parser.add_argument("--max-ram-bytes", type=int,
+                        default=BUDGET_DEFAULT_MAX_RAM_BYTES,
+                        help="limite de RAM do chunk em bytes (padrao %(default)d)")
+    parser.add_argument("--max-vram-bytes", type=int,
+                        default=BUDGET_DEFAULT_MAX_VRAM_BYTES,
+                        help="limite de VRAM de textura estimada em bytes "
+                             "(padrao %(default)d)")
+    parser.add_argument("--max-vertices", type=int,
+                        default=BUDGET_DEFAULT_MAX_VERTICES,
+                        help="limite de vertices (padrao %(default)d)")
+    parser.add_argument("--max-indices", type=int,
+                        default=BUDGET_DEFAULT_MAX_INDICES,
+                        help="limite de indices (padrao %(default)d)")
+    parser.add_argument("--max-colliders", type=int,
+                        default=BUDGET_DEFAULT_MAX_COLLIDERS,
+                        help="limite de colisores (padrao %(default)d)")
+    parser.add_argument("--max-load-seconds", type=float,
+                        default=BUDGET_DEFAULT_MAX_LOAD_SECONDS,
+                        help="limite de tempo de carga na midia em segundos "
+                             "(padrao %(default)s)")
+    parser.add_argument("--media", choices=sorted(MEDIA_BY_NAME),
+                        default=BUDGET_DEFAULT_MEDIA,
+                        help="midia do tempo de carga do --budget "
+                             "(padrao %(default)s, 2,75 MiB/s)")
+    parser.add_argument("--texture-width", type=int,
+                        default=BUDGET_DEFAULT_TEXTURE_WIDTH,
+                        help="largura do atlas estimado (padrao %(default)d)")
+    parser.add_argument("--texture-height", type=int,
+                        default=BUDGET_DEFAULT_TEXTURE_HEIGHT,
+                        help="altura do atlas estimado (padrao %(default)d)")
+    parser.add_argument("--texture-bytes-per-pixel", type=int,
+                        default=BUDGET_DEFAULT_TEXTURE_BYTES_PER_PIXEL,
+                        help="bytes por pixel do atlas estimado "
+                             "(padrao %(default)d)")
+    parser.add_argument("--no-mipmaps", action="store_true",
+                        help="nao somar a cadeia de mipmaps (+1/3) na "
+                             "VRAM estimada")
     parser.add_argument("--cx", type=int, default=0, help="coordenada X do chunk")
     parser.add_argument("--cz", type=int, default=0, help="coordenada Z do chunk")
     parser.add_argument(
@@ -393,21 +695,53 @@ def main(argv):
     )
     args = parser.parse_args(argv)
 
-    if args.check:
+    if args.check or args.budget or args.report:
+        mode = "check" if args.check else "budget" if args.budget else "report"
+        # --obj explicito tambem serve de entrada nesses modos.
+        source_path = args.obj if args.obj else args.path
         try:
-            with open(args.path, "rb") as handle:
-                data = handle.read()
+            # --check puro continua exigindo .mgck (compatibilidade);
+            # OBJ entra em --budget/--report ou via --obj explicito.
+            info, source = load_chunk_info(
+                source_path, args.cx, args.cz,
+                allow_obj=not args.check or bool(args.obj))
         except OSError as error:
-            print("erro: nao consegui ler %s: %s" % (args.path, error), file=sys.stderr)
+            print("erro: nao consegui ler %s: %s" % (source_path, error),
+                  file=sys.stderr)
             return 1
-        try:
-            info = parse_and_validate(data)
-        except ChunkError as error:
-            print("check FALHOU em %s: %s" % (args.path, error), file=sys.stderr)
+        except (ChunkError, ValueError) as error:
+            print("%s FALHOU em %s: %s" % (mode, source_path, error),
+                  file=sys.stderr)
             return 1
-        print("check ok: %s" % args.path)
-        print_budget_report(info)
-        return 0
+        if args.check:
+            print("check ok: %s" % source)
+            print_budget_report(info)
+            return 0
+        if args.report:
+            print_scene_report(info, source)
+            return 0
+        limits = {
+            "max_ram_bytes": args.max_ram_bytes,
+            "max_vram_bytes": args.max_vram_bytes,
+            "max_vertices": args.max_vertices,
+            "max_indices": args.max_indices,
+            "max_colliders": args.max_colliders,
+            "max_load_seconds": args.max_load_seconds,
+            "media": args.media,
+            "texture_width": args.texture_width,
+            "texture_height": args.texture_height,
+            "texture_bytes_per_pixel": args.texture_bytes_per_pixel,
+            "mipmaps": not args.no_mipmaps,
+        }
+        for name in ("max_ram_bytes", "max_vram_bytes", "max_vertices",
+                     "max_indices", "max_colliders", "texture_width",
+                     "texture_height", "texture_bytes_per_pixel"):
+            if limits[name] < 0:
+                parser.error("--%s nao pode ser negativo" % name.replace("_", "-"))
+        if limits["max_load_seconds"] < 0:
+            parser.error("--max-load-seconds nao pode ser negativo")
+        violations = print_budget_validation(info, limits, source)
+        return 1 if violations else 0
 
     try:
         if args.obj:

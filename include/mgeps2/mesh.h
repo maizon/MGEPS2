@@ -29,7 +29,36 @@ int mge_mesh_add_vertex(mge_mesh *mesh, mge_vertex vertex);
 int mge_mesh_add_triangle(mge_mesh *mesh, int a, int b, int c);
 /* Cubo de teste gerado por codigo (sem asset): 24 vertices, 36 indices. */
 int mge_mesh_make_cube(mge_mesh *mesh, float size);
+/* Caixa generica centrada na origem, cor unica com sombreamento por
+ * face (topo claro, lados escuros): predio, veiculo, pedestre. */
+int mge_mesh_make_box(mge_mesh *mesh, float sx, float sy, float sz,
+                      unsigned char r, unsigned char g, unsigned char b);
+/* Cilindro baixo (torre, poste, roda): `sides` entre 3 e 32,
+ * com tampas. UV enrolando a lateral. */
+int mge_mesh_make_cylinder(mge_mesh *mesh, float radius, float height,
+                           int sides,
+                           unsigned char r, unsigned char g,
+                           unsigned char b);
 mge_aabb mge_mesh_bounds(const mge_mesh *mesh);
+
+/* Vertice ja transformado para o mundo e com fog aplicado: e a
+ * saida do caminho CPU de referencia (o VU1 faz o mesmo no alvo). */
+typedef struct {
+    mge_vec3 position;
+    float u, v;
+    unsigned char r, g, b;
+    float fog; /* 0 perto, 1 totalmente na cor do fog */
+} mge_world_vertex;
+
+/* Transforma todos os vertices por `model`, aplica fog por vertice
+ * pela distancia a `camera_pos` e escreve em `out` (capacidade
+ * `capacity`). Retorna quantos vertices escreveu ou -1 se nao couber. */
+int mge_mesh_transform_fog(const mge_mesh *mesh, const mge_mat4 *model,
+                           mge_vec3 camera_pos,
+                           float fog_start, float fog_end,
+                           unsigned char fr, unsigned char fg,
+                           unsigned char fb,
+                           mge_world_vertex *out, int capacity);
 
 /* Fator de fog linear: 0 perto, 1 na distancia maxima. */
 float mge_fog_factor(float distance, float fog_start, float fog_end);

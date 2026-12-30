@@ -67,6 +67,7 @@
 #include "mgeps2/camera.h"
 #include "mgeps2/chunk.h"
 #include "mgeps2/chunk_io.h"
+#include "mgeps2/collision.h"
 #include "mgeps2/hud.h"
 #include "mgeps2/mesh.h"
 #include "mgeps2/profiler.h"
@@ -394,12 +395,13 @@ static emit_vertex ev(float x, float y, float z, float u, float v,
 
 /* Caixa procedural (predio): topo + 4 lados, sombreamento por face. */
 static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
-                     float cx, float cz, float half, float height,
+                     float cx, float y_base, float cz, float half,
+                     float height,
                      unsigned char r, unsigned char g, unsigned char b)
 {
     float x0 = cx - half, x1 = cx + half;
     float z0 = cz - half, z1 = cz + half;
-    float y0 = 0.0f, y1 = height;
+    float y0 = y_base, y1 = y_base + height;
     /* face: 4 cantos + fator de luz */
     static const float faces[5][13] = {
         /* topo */ {0,1,0, 1,1,0, 1,1,1, 0,1,1, 1.00f},
@@ -499,6 +501,128 @@ static void streaming_update(const mge_world_grid *grid, mge_vec3 cam_pos,
     }
 }
 
+/* Parametros deterministicos do predio i do chunk: desenho e
+ * colisao usam a mesma fonte, sem asset e sem estado guardado. */
+static int building_params(int cx, int cz, int i, int detail,
+                           float *bx, float *bz, float *half,
+                           float *height)
+{
+    float ox = cx * CHUNK_SIZE, oz = cz * CHUNK_SIZE;
+    if (detail) {
+        *bx = ox + 4.0f + (i & 1) * 8.0f +
+              (hash01(cx, cz, i) - 0.5f) * 2.0f;
+        *bz = oz + 4.0f + (i >> 1) * 8.0f +
+              (hash01(cx, cz, i + 10) - 0.5f) * 2.0f;
+        *half = 1.6f + hash01(cx, cz, i + 20) * 1.4f;
+        *height = 4.0f + hash01(cx, cz, i + 30) * 10.0f;
+    } else {
+        *bx = ox + 8.0f;
+        *bz = oz + 8.0f;
+        *half = 3.0f;
+        *height = 8.0f;
+    }
+    return !(*bx * *bx + *bz * *bz < 100.0f); /* praca do cubo livre */
+}
+
+/* Colisao ativa da camera com os predios detalhados ao redor:
+ * empurra para fora no plano XZ (mge_aabb_resolve_xz do nucleo).
+ * Acima do telhado nao colide. Retorna quantos impactos resolveu. */
+static int collide_camera(const mge_world_grid *grid, mge_vec3 *cam_pos)
+{
+    int ccx, ccz, dx, dz, i, hits = 0;
+    mge_chunk_coords(grid, cam_pos->x, cam_pos->z, &ccx, &ccz);
+    for (dz = -1; dz <= 1; dz++) {
+        for (dx = -1; dx <= 1; dx++) {
+            int cx = ccx + dx, cz = ccz + dz;
+            if (!chunk_is_loaded(cx, cz)) {
+                continue;
+            }
+            for (i = 0; i < 4; i++) {
+                float bx, bz, half, height;
+                mge_aabb solid, moving;
+                int hit = 0;
+                mge_vec3 push;
+                if (!building_params(cx, cz, i, 1, &bx, &bz, &half,
+                                     &height)) {
+                    continue;
+                }
+                if (cam_pos->y > height) {
+                    continue;
+                }
+                solid.min = mge_vec3_make(bx - half, 0.0f, bz - half);
+                solid.max = mge_vec3_make(bx + half, height, bz + half);
+                moving.min = mge_vec3_make(cam_pos->x - 0.4f, 0.0f,
+                                           cam_pos->z - 0.4f);
+                moving.max = mge_vec3_make(cam_pos->x + 0.4f, 1.8f,
+                                           cam_pos->z + 0.4f);
+                push = mge_aabb_resolve_xz(moving, &solid, &hit);
+                if (hit) {
+                    cam_pos->x += push.x;
+                    cam_pos->z += push.z;
+                    hits++;
+                }
+            }
+        }
+    }
+    return hits;
+}
+
+/* Entidades de prova: pedestres andando nas ruas da grade e um
+ * veiculo em circuito retangular, geometria procedural. Sem IA
+ * de verdade ainda: prova desenho + movimento + escala. */
+static void emit_entities(batch_t *batch, const mge_mat4 *vp,
+                          mge_vec3 cam_pos, float t)
+{
+    static const unsigned char shirts[4][3] = {
+        {220, 80, 80}, {80, 160, 220}, {240, 200, 80}, {120, 220, 140}
+    };
+    int i;
+    for (i = 0; i < 12; i++) {
+        float lane = (float)((i % 4) - 2) * CHUNK_SIZE + 1.5f;
+        float speed = 1.2f + (float)(i % 3) * 0.4f;
+        float span = 96.0f;
+        float along = fmodf(t * speed + (float)i * 17.0f, span * 2.0f);
+        float x, z;
+        const unsigned char *col = shirts[i % 4];
+        if (along > span) {
+            along = span * 2.0f - along;
+        }
+        along -= span * 0.5f;
+        if (i & 1) {
+            x = lane;
+            z = along;
+        } else {
+            x = along;
+            z = lane;
+        }
+        /* corpo + cabeca */
+        emit_box(batch, vp, cam_pos, x, 0.0f, z, 0.28f, 1.25f,
+                 col[0], col[1], col[2]);
+        emit_box(batch, vp, cam_pos, x, 1.25f, z, 0.2f, 0.45f,
+                 232, 190, 160);
+    }
+    /* Veiculo: circuito retangular ao redor da praca. */
+    {
+        float perimeter = 2.0f * (64.0f + 48.0f);
+        float d = fmodf(t * 9.0f, perimeter);
+        float x, z, heading;
+        if (d < 64.0f) {
+            x = -32.0f + d; z = -24.0f; heading = 0.0f;
+        } else if (d < 64.0f + 48.0f) {
+            x = 32.0f; z = -24.0f + (d - 64.0f); heading = 1.0f;
+        } else if (d < 128.0f + 48.0f) {
+            x = 32.0f - (d - 112.0f); z = 24.0f; heading = 0.0f;
+        } else {
+            x = -32.0f; z = 24.0f - (d - 176.0f); heading = 1.0f;
+        }
+        (void)heading;
+        emit_box(batch, vp, cam_pos, x, 0.25f, z, 1.0f, 0.75f,
+                 200, 60, 60);
+        emit_box(batch, vp, cam_pos, x, 1.0f, z, 0.8f, 0.6f,
+                 40, 50, 70);
+    }
+}
+
 static void emit_world(batch_t *batch, const mge_mat4 *vp,
                        const mge_world_grid *grid, mge_vec3 cam_pos)
 {
@@ -547,23 +671,11 @@ static void emit_world(batch_t *batch, const mge_mat4 *vp,
                 float bx, bz, half, height;
                 const unsigned char *col =
                     palette[chunk_hash(cx, cz, i + 40) % 5];
-                if (buildings == 4) {
-                    bx = ox + 4.0f + (i & 1) * 8.0f +
-                         (hash01(cx, cz, i) - 0.5f) * 2.0f;
-                    bz = oz + 4.0f + (i >> 1) * 8.0f +
-                         (hash01(cx, cz, i + 10) - 0.5f) * 2.0f;
-                    half = 1.6f + hash01(cx, cz, i + 20) * 1.4f;
-                    height = 4.0f + hash01(cx, cz, i + 30) * 10.0f;
-                } else {
-                    bx = ox + 8.0f;
-                    bz = oz + 8.0f;
-                    half = 3.0f;
-                    height = 8.0f;
-                }
-                if (bx * bx + bz * bz < 100.0f) {
+                if (!building_params(cx, cz, i, buildings == 4,
+                                     &bx, &bz, &half, &height)) {
                     continue; /* praca livre para o cubo */
                 }
-                emit_box(batch, vp, cam_pos, bx, bz, half, height,
+                emit_box(batch, vp, cam_pos, bx, 0.0f, bz, half, height,
                          col[0], col[1], col[2]);
             }
         }
@@ -709,7 +821,7 @@ static int vu1_draw_cube(const mge_mesh *cube, const mge_mat4 *mvp,
 }
 
 /* Cubo pelo caminho CPU (fallback e comparacao com Quadrado). */
-static void cpu_draw_cube(batch_t *batch, const mge_mesh *cube,
+static void cpu_draw_mesh(batch_t *batch, const mge_mesh *cube,
                           const mge_mat4 *vp, const mge_mat4 *model,
                           mge_vec3 cam_pos)
 {
@@ -914,6 +1026,7 @@ static float ticks_to_ms(u32 delta)
 int main(void)
 {
     static mge_mesh cube;
+    static mge_mesh tower;
     packet_t *packet;
     prim_t prim_tex, prim_flat, prim_sprite;
     color_t prim_color;
@@ -927,7 +1040,7 @@ int main(void)
     unsigned short prev_btns = 0xFFFF;
     u32 last_ticks, fps_ticks;
     int fps_frames = 0;
-    float fps = 0.0f, work_ms = 0.0f;
+    float fps = 0.0f, work_ms = 0.0f, elapsed = 0.0f;
 
     dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
     dma_channel_fast_waits(DMA_CHANNEL_GIF);
@@ -941,6 +1054,7 @@ int main(void)
     try_load_chunk_file();
     audio_init_best_effort();
     mge_mesh_make_cube(&cube, 2.0f);
+    mge_mesh_make_cylinder(&tower, 2.2f, 14.0f, 12, 190, 190, 210);
     mge_stream_init(&stream_queue);
     mge_profiler_init(&profiler);
     mge_hud_layout_compute(SCREEN_W, SCREEN_H, &hud);
@@ -1064,6 +1178,8 @@ int main(void)
         if (cam_pos.z > 200.0f) cam_pos.z = 200.0f;
         if (cam_pos.z < -200.0f) cam_pos.z = -200.0f;
 
+        elapsed += dt;
+        collide_camera(&grid, &cam_pos);
         streaming_update(&grid, cam_pos, velocity);
 
         cam.position = cam_pos;
@@ -1113,6 +1229,7 @@ int main(void)
         if (batch.limit > 9000) batch.limit = 9000; /* reserva p/ texturizado */
         batch.textured = 0;
         emit_world(&batch, &vp, &grid, cam_pos);
+        emit_entities(&batch, &vp, cam_pos, elapsed);
         q += (batch.count + 1) / 2;
         q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
 
@@ -1123,8 +1240,15 @@ int main(void)
         if (batch.limit > BATCH_MAX_SLOTS) batch.limit = BATCH_MAX_SLOTS;
         batch.textured = 1;
         emit_chunk_file(&batch, &vp, cam_pos);
+        {
+            mge_mat4 tower_model = mge_mat4_identity();
+            tower_model.m[12] = 10.0f;
+            tower_model.m[13] = 7.0f;
+            tower_model.m[14] = -10.0f;
+            cpu_draw_mesh(&batch, &tower, &vp, &tower_model, cam_pos);
+        }
         if (!vu_ready || !vu_enabled) {
-            cpu_draw_cube(&batch, &cube, &vp, &model, cam_pos);
+            cpu_draw_mesh(&batch, &cube, &vp, &model, cam_pos);
             vu_used = 0;
         }
         q += (batch.count + 1) / 2;
@@ -1156,7 +1280,7 @@ int main(void)
                 batch.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 256;
                 if (batch.limit > BATCH_MAX_SLOTS) batch.limit = BATCH_MAX_SLOTS;
                 batch.textured = 1;
-                cpu_draw_cube(&batch, &cube, &vp, &model, cam_pos);
+                cpu_draw_mesh(&batch, &cube, &vp, &model, cam_pos);
                 q += (batch.count + 1) / 2;
                 q = draw_prim_end(q, 3, DRAW_STQ2_REGLIST);
                 q = draw_finish(q);

@@ -1,5 +1,6 @@
 #include "mgeps2/mesh.h"
 
+#include <math.h>
 #include <string.h>
 
 void mge_mesh_init(mge_mesh *mesh)
@@ -161,4 +162,134 @@ int mge_project_vertex(const mge_mat4 *view_projection, mge_vec3 world,
     *out_y = (0.5f - ndc.y * 0.5f) * screen_h;
     *out_depth = ndc.z * 0.5f + 0.5f;
     return 1;
+}
+
+int mge_mesh_make_box(mge_mesh *mesh, float sx, float sy, float sz,
+                      unsigned char r, unsigned char g, unsigned char b)
+{
+    /* Mesma topologia do cubo, escala por eixo e luz por face. */
+    static const float faces[6][4][3] = {
+        { { -1, -1, 1 }, { 1, -1, 1 }, { 1, 1, 1 }, { -1, 1, 1 } },
+        { { 1, -1, -1 }, { -1, -1, -1 }, { -1, 1, -1 }, { 1, 1, -1 } },
+        { { 1, -1, 1 }, { 1, -1, -1 }, { 1, 1, -1 }, { 1, 1, 1 } },
+        { { -1, -1, -1 }, { -1, -1, 1 }, { -1, 1, 1 }, { -1, 1, -1 } },
+        { { -1, 1, 1 }, { 1, 1, 1 }, { 1, 1, -1 }, { -1, 1, -1 } },
+        { { -1, -1, -1 }, { 1, -1, -1 }, { 1, -1, 1 }, { -1, -1, 1 } }
+    };
+    static const float light[6] = { 0.85f, 0.65f, 0.75f, 0.55f, 1.0f, 0.4f };
+    int f, i;
+    if (sx <= 0.0f || sy <= 0.0f || sz <= 0.0f) {
+        return 0;
+    }
+    mge_mesh_init(mesh);
+    for (f = 0; f < 6; f++) {
+        int base = mesh->vertex_count;
+        for (i = 0; i < 4; i++) {
+            mge_vertex v;
+            v.position = mge_vec3_make(faces[f][i][0] * sx * 0.5f,
+                                       faces[f][i][1] * sy * 0.5f,
+                                       faces[f][i][2] * sz * 0.5f);
+            v.u = (i == 1 || i == 2) ? 1.0f : 0.0f;
+            v.v = (i >= 2) ? 1.0f : 0.0f;
+            v.r = (unsigned char)(r * light[f]);
+            v.g = (unsigned char)(g * light[f]);
+            v.b = (unsigned char)(b * light[f]);
+            if (mge_mesh_add_vertex(mesh, v) < 0) {
+                return 0;
+            }
+        }
+        if (!mge_mesh_add_triangle(mesh, base, base + 1, base + 2) ||
+            !mge_mesh_add_triangle(mesh, base, base + 2, base + 3)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int mge_mesh_make_cylinder(mge_mesh *mesh, float radius, float height,
+                           int sides,
+                           unsigned char r, unsigned char g,
+                           unsigned char b)
+{
+    int i, top_center, bottom_center;
+    if (radius <= 0.0f || height <= 0.0f || sides < 3 || sides > 32) {
+        return 0;
+    }
+    mge_mesh_init(mesh);
+    /* Lateral: 2 vertices por lado (baixo/cima), UV enrolando. */
+    for (i = 0; i <= sides; i++) {
+        float a = 6.2831853f * (float)i / (float)sides;
+        float x = cosf(a) * radius, z = sinf(a) * radius;
+        float shade = 0.65f + 0.35f * cosf(a);
+        mge_vertex v;
+        v.u = (float)i / (float)sides;
+        v.r = (unsigned char)(r * shade);
+        v.g = (unsigned char)(g * shade);
+        v.b = (unsigned char)(b * shade);
+        v.position = mge_vec3_make(x, -height * 0.5f, z);
+        v.v = 0.0f;
+        if (mge_mesh_add_vertex(mesh, v) < 0) return 0;
+        v.position = mge_vec3_make(x, height * 0.5f, z);
+        v.v = 1.0f;
+        if (mge_mesh_add_vertex(mesh, v) < 0) return 0;
+    }
+    for (i = 0; i < sides; i++) {
+        int b0 = i * 2, t0 = i * 2 + 1, b1 = i * 2 + 2, t1 = i * 2 + 3;
+        if (!mge_mesh_add_triangle(mesh, b0, b1, t1) ||
+            !mge_mesh_add_triangle(mesh, b0, t1, t0)) {
+            return 0;
+        }
+    }
+    /* Tampas em leque a partir do centro. */
+    {
+        mge_vertex v;
+        v.u = 0.5f; v.v = 0.5f;
+        v.r = r; v.g = g; v.b = b;
+        v.position = mge_vec3_make(0.0f, height * 0.5f, 0.0f);
+        top_center = mge_mesh_add_vertex(mesh, v);
+        v.position = mge_vec3_make(0.0f, -height * 0.5f, 0.0f);
+        v.r = (unsigned char)(r * 0.4f);
+        v.g = (unsigned char)(g * 0.4f);
+        v.b = (unsigned char)(b * 0.4f);
+        bottom_center = mge_mesh_add_vertex(mesh, v);
+        if (top_center < 0 || bottom_center < 0) return 0;
+    }
+    for (i = 0; i < sides; i++) {
+        int b0 = i * 2, t0 = i * 2 + 1, b1 = i * 2 + 2, t1 = i * 2 + 3;
+        if (!mge_mesh_add_triangle(mesh, top_center, t0, t1) ||
+            !mge_mesh_add_triangle(mesh, bottom_center, b1, b0)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int mge_mesh_transform_fog(const mge_mesh *mesh, const mge_mat4 *model,
+                           mge_vec3 camera_pos,
+                           float fog_start, float fog_end,
+                           unsigned char fr, unsigned char fg,
+                           unsigned char fb,
+                           mge_world_vertex *out, int capacity)
+{
+    int i;
+    if (!mesh || !model || !out || capacity < mesh->vertex_count) {
+        return -1;
+    }
+    for (i = 0; i < mesh->vertex_count; i++) {
+        const mge_vertex *v = &mesh->vertices[i];
+        mge_world_vertex *w = &out[i];
+        float dist;
+        if (!mge_mat4_transform_point(model, v->position, &w->position)) {
+            w->position = v->position;
+        }
+        w->u = v->u;
+        w->v = v->v;
+        w->r = v->r;
+        w->g = v->g;
+        w->b = v->b;
+        dist = sqrtf(mge_vec3_distance_sq(w->position, camera_pos));
+        w->fog = mge_fog_factor(dist, fog_start, fog_end);
+        mge_fog_apply(&w->r, &w->g, &w->b, w->fog, fr, fg, fb);
+    }
+    return mesh->vertex_count;
 }

@@ -26,28 +26,66 @@ void mge_audio_mixer_init(mge_audio_mixer *mixer)
         mixer->channels[i].active = 0;
         mixer->channels[i].volume = 1.0f;
         mixer->channels[i].pan = 0.0f;
+        mixer->channels[i].priority = 0;
+        mixer->channels[i].started = 0;
     }
     mixer->master_volume = 1.0f;
+    mixer->sequence = 0;
+    mixer->stolen = 0;
+}
+
+static int start_channel(mge_audio_mixer *mixer, int index,
+                         const int16_t *samples, int length,
+                         float volume, float pan, int loop, int priority)
+{
+    mge_audio_channel *ch = &mixer->channels[index];
+    ch->samples = samples;
+    ch->length = length;
+    ch->position = 0;
+    ch->loop = loop ? 1 : 0;
+    ch->active = 1;
+    ch->volume = clampf(volume, 0.0f, 1.0f);
+    ch->pan = clampf(pan, -1.0f, 1.0f);
+    ch->priority = priority;
+    ch->started = ++mixer->sequence;
+    return index;
 }
 
 int mge_audio_play(mge_audio_mixer *mixer, const int16_t *samples,
                    int length, float volume, float pan, int loop)
 {
-    int i;
+    return mge_audio_play_priority(mixer, samples, length, volume, pan,
+                                   loop, 0);
+}
+
+int mge_audio_play_priority(mge_audio_mixer *mixer, const int16_t *samples,
+                            int length, float volume, float pan, int loop,
+                            int priority)
+{
+    int i, victim = -1;
     if (!mixer || !samples || length <= 0) return -1;
     for (i = 0; i < MGE_AUDIO_MAX_CHANNELS; i++) {
-        mge_audio_channel *ch = &mixer->channels[i];
-        if (ch->active) continue;
-        ch->samples = samples;
-        ch->length = length;
-        ch->position = 0;
-        ch->loop = loop ? 1 : 0;
-        ch->active = 1;
-        ch->volume = clampf(volume, 0.0f, 1.0f);
-        ch->pan = clampf(pan, -1.0f, 1.0f);
-        return i;
+        if (!mixer->channels[i].active) {
+            return start_channel(mixer, i, samples, length, volume, pan,
+                                 loop, priority);
+        }
     }
-    return -1;
+    /* Cheio: vitima = menor prioridade, empate = mais velho. */
+    for (i = 0; i < MGE_AUDIO_MAX_CHANNELS; i++) {
+        mge_audio_channel *ch = &mixer->channels[i];
+        if (victim < 0 ||
+            ch->priority < mixer->channels[victim].priority ||
+            (ch->priority == mixer->channels[victim].priority &&
+             ch->started < mixer->channels[victim].started)) {
+            victim = i;
+        }
+    }
+    if (victim < 0 || priority <= mixer->channels[victim].priority) {
+        return -1;
+    }
+    mixer->stolen++;
+    return start_channel(mixer, victim, samples, length, volume, pan,
+                         loop, priority);
 }
 
 static mge_audio_channel *channel_at(mge_audio_mixer *mixer, int channel)
@@ -191,4 +229,26 @@ int mge_audio_ring_pull(mge_audio_ring *ring, int16_t *out, int frames)
         ring->underrun_events++;
     }
     return read;
+}
+
+int mge_audio_stream_pump(mge_audio_mixer *mixer, mge_audio_ring *ring,
+                          int max_frames)
+{
+    int16_t scratch[256 * 2];
+    int produced = 0;
+    if (!mixer || !ring || max_frames <= 0) return 0;
+    while (produced < max_frames) {
+        int want = max_frames - produced;
+        int room = mge_audio_ring_free(ring);
+        int chunk, pushed;
+        if (room <= 0) break;
+        if (want > room) want = room;
+        if (want > 256) want = 256;
+        chunk = want;
+        mge_audio_mix(mixer, scratch, chunk);
+        pushed = mge_audio_ring_push(ring, scratch, chunk);
+        produced += pushed;
+        if (pushed < chunk) break;
+    }
+    return produced;
 }

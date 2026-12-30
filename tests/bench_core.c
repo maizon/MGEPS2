@@ -9,6 +9,8 @@
 #include "mgeps2/audio.h"
 #include "mgeps2/chunk_io.h"
 #include "mgeps2/fmv.h"
+#include "mgeps2/mesh.h"
+#include "mgeps2/render_queue.h"
 #include "mgeps2/stream.h"
 #include "mgeps2/vehicle.h"
 
@@ -206,6 +208,51 @@ int main(void)
         }
         sink += (float)mge_fmv_position_ms(&player);
         printf("fmv clock update x%d: %.2f ms\n", iterations,
+               now_ms() - start);
+    }
+
+    /* Render queue: 1024 itens misturados, cull + sort + batches. */
+    {
+        static mge_render_queue queue;
+        int round, batches = 0;
+        start = now_ms();
+        for (round = 0; round < 200; round++) {
+            mge_render_queue_init(&queue);
+            for (i = 0; i < MGE_RENDER_MAX; i++) {
+                mge_draw_item item;
+                item.mesh_id = i;
+                item.texture_id = i % 8;
+                item.material_id = i % 4;
+                item.depth = (float)((i * 37) % 140);
+                item.transparent = (i % 16 == 0);
+                item.alpha = item.transparent ? 0x40 : 0x80;
+                mge_render_queue_push(&queue, item);
+            }
+            mge_render_queue_cull(&queue, 0.1f, 110.0f);
+            mge_render_queue_sort(&queue);
+            batches += mge_render_queue_batches(&queue);
+        }
+        sink += (float)batches;
+        printf("render queue 1024 cull/sort x200: %.2f ms (batches %d)\n",
+               now_ms() - start, batches / 200);
+    }
+
+    /* Transform + fog por vertice: caixa de 24 verts x20000. */
+    {
+        static mge_mesh mesh;
+        static mge_world_vertex out[24];
+        mge_mat4 model = mge_mat4_identity();
+        int round;
+        mge_mesh_make_box(&mesh, 4.0f, 8.0f, 4.0f, 200, 180, 160);
+        model.m[12] = 30.0f;
+        start = now_ms();
+        for (round = 0; round < 20000; round++) {
+            mge_mesh_transform_fog(&mesh, &model,
+                                   mge_vec3_make(0.0f, 2.0f, 0.0f),
+                                   18.0f, 68.0f, 16, 24, 48, out, 24);
+        }
+        sink += out[0].fog;
+        printf("transform+fog 24 verts x20000: %.2f ms\n",
                now_ms() - start);
     }
 

@@ -25,39 +25,41 @@ chunks, LOD, culling, luz assada, orçamento de memória) e implementa tudo
 do zero, com código, formatos e assets próprios. Nada de código, texto ou
 asset de outro projeto entra aqui.
 
-## Estado atual (rodadas ECC 2026-12-30 — ~45% honesto)
+## Estado atual (rodadas ECC 2026-12-30 — ~48% honesto)
 
-Sistemas com lógica testada no PC (make test, 8 binários de teste,
-46 grupos) e compilando para o EE do PS2 junto do ELF (23 módulos
-do núcleo + microprograma VU1 + audsrv embutido, ~1,9 MB):
+Sistemas com lógica testada no PC (make test, 11 binários de teste C
++ suíte Python da ferramenta) e compilando para o EE do PS2 junto do
+ELF (24 módulos do núcleo + microprograma VU1 + audsrv embutido,
+~2,0 MB):
 
 - Núcleo: arena, matemática 3D, câmera/frustum, chunks/LOD, streaming,
   colisão, fila de desenho, VRAM, input, profiler, entidades, malha/fog.
 - Mundo: formato binário próprio de chunk (.mgck, checksum, perfis
-  USB/SMB/HDD, leitura simulada) + conversor `tools/chunk_tool.py` com
-  relatório de orçamento RAM/VRAM.
+  USB/SMB/HDD), cache LRU com prefetch preditivo e scheduler por
+  frame + conversor `tools/chunk_tool.py` com --budget/--report e
+  validação estrutural.
 - Gameplay: animação (esqueleto, blend, skinning CPU), veículo arcade
   com dano, personagem a pé (pulo, parede, natação), IA com A* (heap),
   VM de bytecode de missões, mixer de áudio, save com checksum, HUD/radar.
 - Simulação de mundo integrada em `tests/test_world.c` provando os
   sistemas juntos.
-- PS2: ELF com double buffer 512x448, cena de mundo procedural com
-  streaming simulado, cubo texturizado desenhado via VU1 (microprograma
-  próprio ligado ao ELF, fallback CPU no Quadrado), leitura de chunk
-  .mgck real (host:/mass:, fallback procedural), áudio audsrv/SPU2
-  melhor esforço, profiler na tela (fps/ms/status), pad e save.
+- PS2: ELF com double buffer 512x448, mundo procedural com pedestres,
+  veículo em circuito, torre de malha genérica e colisão ativa da
+  câmera com prédios, cubo texturizado via VU1 (fallback CPU no
+  Quadrado), leitura de chunk .mgck real (host:/mass:), áudio
+  audsrv/SPU2 melhor esforço, profiler na tela, pad e save.
 - Cutscenes: lógica de player FMV testada (faixa de bitrate dentro do
   orçamento SMB de ~2,75 MiB/s, buffer, skip, sincronia) e plano em
   `docs/FMV_CUTSCENES.md`; decodificação é IPU no alvo.
 
-**Honestidade:** ~45% pela tabela de `docs/PARIDADE_100.md`. Lógica no
+**Honestidade:** ~48% pela tabela de `docs/PARIDADE_100.md`. Lógica no
 PC vale metade; a outra metade só entra rodando no PCSX2/PS2 real —
 prova que ainda falta e destrava o caminho aos 90%.
 
 ## Testar no PC
 
 ```sh
-make test    # 8 binários de teste + prova cruzada C x Python do chunk
+make test    # 11 binários C + suíte Python + prova cruzada C x Python
 make bench   # benchmark ECC (regressão > 5% bloqueia)
 ```
 
