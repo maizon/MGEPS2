@@ -1,11 +1,11 @@
 CC ?= gcc
 CFLAGS ?= -std=c99 -Wall -Wextra -Werror -O2 -Iinclude
 
-CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/collision.c src/render_queue.c src/vram.c src/input.c src/profiler.c src/entity.c src/mesh.c src/chunk_io.c src/animation.c src/vehicle.c src/audio.c src/save.c src/ai.c src/script.c src/hud.c src/character.c src/fmv.c src/fx.c src/chunk_cache.c
+CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/collision.c src/render_queue.c src/vram.c src/input.c src/profiler.c src/entity.c src/mesh.c src/chunk_io.c src/animation.c src/vehicle.c src/audio.c src/save.c src/ai.c src/script.c src/hud.c src/character.c src/fmv.c src/fx.c src/chunk_cache.c src/texquant.c src/visgrid.c
 
 .PHONY: test bench clean ps2-check
 
-test: build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache build/test_round48_core
+test: build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache build/test_round48_core build/test_texquant build/test_visgrid
 	./build/test_core
 	./build/test_systems
 	./build/test_chunk_io
@@ -18,8 +18,11 @@ test: build/test_core build/test_systems build/test_chunk_io build/test_anim_veh
 	./build/test_save_world
 	./build/test_chunk_cache
 	./build/test_round48_core
+	./build/test_texquant
+	./build/test_visgrid
 	python3 tests/test_make_iso.py
 	python3 tests/test_chunk_tool.py
+	python3 tests/test_texture_tool.py
 	python3 tools/chunk_tool.py /tmp/mgeps2_chunk_teste.bin > /dev/null
 	python3 tools/chunk_tool.py --check /tmp/mgeps2_chunk_teste.bin > /dev/null
 	./build/test_chunk_io /tmp/mgeps2_chunk_teste.bin
@@ -91,3 +94,11 @@ build/test_chunk_cache: tests/test_chunk_cache.c $(CORE_SRC)
 build/test_round48_core: tests/test_round48_core.c $(CORE_SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) tests/test_round48_core.c $(CORE_SRC) -lm -o $@
+
+build/test_texquant: tests/test_texquant.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_texquant.c $(CORE_SRC) -lm -o $@
+
+build/test_visgrid: tests/test_visgrid.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_visgrid.c $(CORE_SRC) -lm -o $@

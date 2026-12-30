@@ -82,3 +82,21 @@ entram nos loops medidos; main.c/ISO nao sao benchmark de PC).
 | vehicle step x200000 | 19,68-20,39 ms | ruido |
 | render queue 1024 cull/sort x200 | 18,18-19,09 ms | ruido (9 batches) |
 | transform+fog 24 verts x20000 | 14,28-15,08 ms | ruido de carga; codigo nao mudou |
+
+## 2026-12-30 — rodada apresentacao 640 + texquant/visgrid/textura
+
+Sem regressao >5% nas linhas antigas (valores dentro do ruido
+registrado; nenhum caminho quente medido mudou). Novos modulos
+medidos nos proprios testes: texquant gradiente 128x128 erro
+medio/canal 14,353 (4bpp) e 3,510 (8bpp); visgrid cidade
+sintetica 100 predios: frustum culled 23, oclusao culled 74,
+desenha 3 (so oclusao: 90/100 culled); texture_tool gradiente
+64x64 erro medio 32,246 (4bpp) e 7,235 (8bpp).
+
+| Teste | Resultado | Nota |
+| --- | --- | --- |
+| arena alloc x200000 | 0,57 ms | sem regressao |
+| culling x200000 | 2,65 ms | sem regressao |
+| astar 64x64 x200 | 19,28 ms | sem regressao |
+| render queue 1024 cull/sort x200 | 18,20 ms | sem regressao (9 batches) |
+| transform+fog 24 verts x20000 | 14,11 ms | ruido; codigo nao mudou |

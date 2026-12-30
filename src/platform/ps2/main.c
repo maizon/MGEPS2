@@ -99,7 +99,11 @@
 #include "mgeps2/stream.h"
 #include "mgeps2/vehicle.h"
 
-#define SCREEN_W 512
+/* 640x448: largura padrao dos samples do PS2SDK (cube/teapot/
+ * texture usam 640). Com 512 o CRTC do ARMSX2 ficou em NTSC
+ * 640x448 e nada apresentou (log 2026-12-30, ELF rodando a
+ * 59 fps com tela preta): alinhar framebuffer e display. */
+#define SCREEN_W 640
 #define SCREEN_H 448
 #define TEX_SIZE 64
 /* Origem do sistema de coordenadas do GS (centro em 2048,2048). */
@@ -1533,21 +1537,39 @@ static void boot_stage(const char *stage, int step)
     prim_color.a = 0x80;
     prim_color.q = 1.0f;
 
-    q = boot_packet->data;
-    q = draw_setup_environment(q, 0, &frame[0], &zbuffer);
-    q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
-    q = draw_disable_tests(q, 0, &zbuffer);
-    q = draw_clear(q, 0, GS_OX, GS_OY, SCREEN_W, SCREEN_H,
-                   16, 32 + step * 16, 96);
+    /* Cor forte de tela cheia por etapa (diagnostico de
+     * apresentacao, log ARMSX2 2026-12-30: ELF a 59 fps, tela
+     * preta). A foto separa "nada apresenta" de "cena preta":
+     * vermelho 2 s = clear+flip puro; depois uma cor por etapa. */
+    {
+        static const unsigned char stage_rgb[8][3] = {
+            {255, 0, 0},     /* 1 GS OK: vermelho */
+            {255, 128, 0},   /* 2 TEXTURA: laranja */
+            {255, 220, 0},   /* 3 PAD: amarelo */
+            {0, 220, 0},     /* 4 VU1: verde */
+            {0, 220, 220},   /* 5 CENA: ciano */
+            {0, 80, 255},    /* 6 CHUNK: azul */
+            {220, 0, 220},   /* 7 AUDIO: magenta */
+            {240, 240, 240}  /* 8 PRONTO: branco */
+        };
+        int idx = (step >= 1 && step <= 8) ? step - 1 : 0;
+        q = boot_packet->data;
+        q = draw_setup_environment(q, 0, &frame[0], &zbuffer);
+        q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+        q = draw_disable_tests(q, 0, &zbuffer);
+        q = draw_clear(q, 0, GS_OX, GS_OY, SCREEN_W, SCREEN_H,
+                       stage_rgb[idx][0], stage_rgb[idx][1],
+                       stage_rgb[idx][2]);
+    }
     q = draw_prim_start(q, 0, &prim_sprite, &prim_color);
     sprites.slots = (unsigned long long *)q;
     sprites.count = 0;
     sprites.limit = 1800;
-    draw_text(&sprites, 56, 120, 4, 255, 255, 255, "MGEPS2 BOOT");
-    draw_text(&sprites, 56, 180, 3, 255, 220, 80, stage);
+    draw_text(&sprites, 56, 120, 4, 0, 0, 0, "MGEPS2 BOOT");
+    draw_text(&sprites, 56, 180, 3, 0, 0, 0, stage);
     snprintf(line, sizeof(line), "ETAPA %d DE 8", step);
-    draw_text(&sprites, 56, 230, 2, 160, 220, 255, line);
-    draw_text(&sprites, 56, 270, 2, 255, 160, 160,
+    draw_text(&sprites, 56, 230, 2, 0, 0, 0, line);
+    draw_text(&sprites, 56, 270, 2, 0, 0, 0,
               "SE TRAVAR FOTOGRAFE ESTA TELA");
     q += (sprites.count + 1) / 2;
     q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
@@ -1560,6 +1582,16 @@ static void boot_stage(const char *stage, int step)
     graph_wait_vsync();
     graph_set_framebuffer_filtered(frame[0].address, SCREEN_W,
                                    GS_PSM_32, 0, 0);
+    /* Segura a etapa na tela: etapa 1 (vermelho) por ~2 s como
+     * diagnostico puro de clear+flip; as outras ~0,5 s cada,
+     * para dar tempo de ver/fotografar a sequencia de cores. */
+    {
+        int hold = (step == 1) ? 120 : 30;
+        int i;
+        for (i = 0; i < hold; i++) {
+            graph_wait_vsync();
+        }
+    }
 }
 
 static float ticks_to_ms(u32 delta)
@@ -1894,8 +1926,11 @@ int main(void)
         q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
         q = draw_texturebuffer(q, 0, &texture, &clut);
         q = draw_disable_tests(q, 0, &zbuffer);
+        /* Clear bem visivel (azul medio) enquanto a apresentacao
+         * nao esta provada no alvo: se a cena falhar, o fundo
+         * azul separa "apresenta mas nao desenha" de tela preta. */
         q = draw_clear(q, 0, GS_OX, GS_OY, SCREEN_W, SCREEN_H,
-                       FOG_R, FOG_G, FOG_B);
+                       32, 80, 160);
         q = draw_enable_tests(q, 0, &zbuffer);
 
         q = draw_prim_start(q, 0, &prim_flat, &prim_color);

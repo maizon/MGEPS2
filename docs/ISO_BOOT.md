@@ -1,12 +1,12 @@
 # ISO de boot da MGEPS2 — como gerar e como testar
 
-> **Estado honesto: boot ainda NÃO provado no alvo.**
-> As ISOs v1 (montada à mão, executável `MGEPS2.ELF`) e v2 (via
-> pycdlib, `MGES_001.00`) caíram na tela do BIOS
-> *"Please insert a PlayStation or PlayStation 2 format disc"* no
-> ARMSX2 do Maicon. A hipótese atual é: ISO9660 correta gerada por
-> `tools/make_iso.py` **+ Fast Boot ligado** no emulador. Isso é uma
-> hipótese a provar no aparelho, não uma solução declarada.
+> **Estado honesto: boot provado, cena ainda NÃO visível.**
+> A ISO gerada por `tools/make_iso.py` deu boot no ARMSX2 do
+> Maicon (log real de 2026-12-30 abaixo): o ELF executa a
+> ~59 fps, mas a tela ficou preta — problema de apresentação,
+> não de boot nem de trava. Correção diagnóstica em andamento
+> (640×448, etapas coloridas de tela cheia); causa só se declara
+> com a próxima foto/log dele.
 
 ## Gerar a ISO
 
@@ -172,3 +172,47 @@ O que foi protegido (sem declarar causa):
 
 Se travar, fotografe a tela com a etapa visivel — e a prova que
 diz exatamente onde parou.
+
+## Log real do ARMSX2 (2026-12-30 16:26) — nao era trava, era apresentacao
+
+Log do Maicon (Galaxy A07 SM-A075M, Mali-G57, Vulkan malisx2,
+mtvu=1, vu1Instant=1), ISO com estagios de boot (ELF 2.151.568
+bytes):
+
+- ISO reconhecida: `(SYSTEM.CNF) Detected PS2 Disc =
+  cdrom0:\MGES_001.00;1`, Image type CD, 1073 blocks, serial
+  MGES-00100, CRC 351C471E.
+- `fastboot=0` (Full Boot, BIOS USA v01.60); PS2LOGO falhou
+  (esperado em homebrew) e mesmo assim o ELF executou:
+  `ELF cdrom0:\MGES_001.00;1 with entry point at 0x00101250 is
+  executing`.
+- Sem erro depois: pad ok (DS2 Config Finished), sem erro de
+  audsrv, `host:` definido (fopen de chunk falha rapido),
+  memory cards UNFORMATTED (save com X falha, esperado).
+- CRTC: `NTSC 640x448 Interlaced (FIELD)` — nosso framebuffer
+  era 512x448 e nenhuma mudanca de CRTC foi logada apos o ELF.
+- Fim do log: `PerfLog: 59.3 fps | EE 68% GS 8% VU 0% GPU 8%`,
+  frame 1807. **Conclusao: o ELF nao travou** — roda o loop a
+  ~59 fps; o que desenhamos nao aparece (tela preta) ou desenha
+  fora da area visivel. Execucao no alvo esta provada; cena
+  visivel, nao.
+
+### Correcao diagnostica aplicada (a provar na proxima foto)
+
+1. `SCREEN_W` 512 -> **640** (640x448, largura padrao dos
+   samples cube/teapot/texture do PS2SDK), alinhando
+   framebuffer, `graph_initialize` e
+   `graph_set_framebuffer_filtered` ao CRTC NTSC 640x448.
+2. Etapa 1 do boot = **vermelho solido de tela cheia por ~2 s**
+   (clear + flip puro, sem cena): se nem isso aparecer, o
+   problema e modo de video/display; se aparecer, esta nos
+   pacotes da cena/overlay.
+3. Cada etapa pinta a **tela inteira de cor forte distinta**
+   (vermelho, laranja, amarelo, verde, ciano, azul, magenta,
+   branco) e segura ~0,5 s — antes passavam 1 frame cada.
+4. Clear da cena bem visivel (azul medio 32,80,160) em vez do
+   azul-quase-preto do fog: fundo azul sem cena separa
+   "apresenta mas nao desenha" de "nada apresenta".
+
+Nenhuma causa declarada ainda: a sequencia de cores na foto/
+video do Maicon e a prova que separa as hipoteses.
