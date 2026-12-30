@@ -52,7 +52,12 @@ typedef struct {
 
 /* Transforma todos os vertices por `model`, aplica fog por vertice
  * pela distancia a `camera_pos` e escreve em `out` (capacidade
- * `capacity`). Retorna quantos vertices escreveu ou -1 se nao couber. */
+ * `capacity`). Retorna quantos vertices escreveu, ou -1 sem escrever
+ * nada em `out` se nao couber, se algum ponteiro for NULL, se a
+ * malha tiver vertex_count fora de [0,MGE_MESH_MAX_VERTICES] ou se a
+ * transformacao for invalida (matriz/camera/fog nao finitos, w ~ 0
+ * ou resultado nao finito). Nunca devolve a coordenada local como
+ * se fosse a de mundo. */
 int mge_mesh_transform_fog(const mge_mesh *mesh, const mge_mat4 *model,
                            mge_vec3 camera_pos,
                            float fog_start, float fog_end,
@@ -73,9 +78,44 @@ void mge_texture_checker(unsigned char *rgba, int width, int height,
                          unsigned char b1, unsigned char r2,
                          unsigned char g2, unsigned char b2);
 
-/* Projeta vertice do mundo para tela. Retorna 0 se atras da camera. */
+/* Projeta vertice do mundo para tela. Retorna 0 se atras da camera,
+ * fora de [near,far], com ponteiro NULL, tela invalida ou resultado
+ * nao finito. Nao recorta: para triangulo cruzando o near/far use
+ * mge_clip_project_triangle. */
 int mge_project_vertex(const mge_mat4 *view_projection, mge_vec3 world,
                        float screen_w, float screen_h,
                        float *out_x, float *out_y, float *out_depth);
+
+/* --- Clipping geometrico de triangulo (near + far) ------------------ */
+
+/* Triangulo recortado contra 2 planos ganha no maximo 1 vertice por
+ * plano: 3 -> 4 -> 5. */
+#define MGE_CLIP_MAX_VERTICES 5
+
+/* Vertice ja recortado e projetado: posicao de tela, profundidade
+ * 0 (near) .. 1 (far), atributos interpolados no ponto de corte e a
+ * posicao de mundo interpolada (para fog/distancia de quem desenha).
+ * x/y podem cair fora da tela: so near/far sao recortados aqui. */
+typedef struct {
+    float x, y;
+    float depth;
+    mge_vec3 world;
+    float u, v;
+    unsigned char r, g, b;
+} mge_clipped_vertex;
+
+/* Recorta o triangulo de mundo `tri` contra os planos near e far
+ * (Sutherland-Hodgman no espaco homogeneo, antes da divisao por w)
+ * e projeta o poligono resultante para a tela, preservando a ordem
+ * (winding) e interpolando u/v/cor/mundo nos cortes. Retorna o
+ * numero de vertices escritos em `out` (0 se totalmente fora de
+ * [near,far] ou entrada invalida; senao 3..MGE_CLIP_MAX_VERTICES,
+ * para desenhar em leque: (0,i,i+1) para i=1..n-2). Triangulo
+ * totalmente dentro devolve os 3 vertices identicos aos de
+ * mge_project_vertex. */
+int mge_clip_project_triangle(const mge_mat4 *view_projection,
+                              const mge_vertex tri[3],
+                              float screen_w, float screen_h,
+                              mge_clipped_vertex out[MGE_CLIP_MAX_VERTICES]);
 
 #endif

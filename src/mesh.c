@@ -152,16 +152,171 @@ int mge_project_vertex(const mge_mat4 *view_projection, mge_vec3 world,
                        float *out_x, float *out_y, float *out_depth)
 {
     mge_vec3 ndc;
+    float x, y, depth;
+    if (!view_projection || !out_x || !out_y || !out_depth ||
+        !isfinite(screen_w) || !isfinite(screen_h) ||
+        screen_w <= 0.0f || screen_h <= 0.0f) {
+        return 0;
+    }
     if (!mge_mat4_transform_point(view_projection, world, &ndc)) {
         return 0;
     }
     if (ndc.z < -1.0f || ndc.z > 1.0f) {
         return 0;
     }
-    *out_x = (ndc.x * 0.5f + 0.5f) * screen_w;
-    *out_y = (0.5f - ndc.y * 0.5f) * screen_h;
-    *out_depth = ndc.z * 0.5f + 0.5f;
+    x = (ndc.x * 0.5f + 0.5f) * screen_w;
+    y = (0.5f - ndc.y * 0.5f) * screen_h;
+    depth = ndc.z * 0.5f + 0.5f;
+    if (!isfinite(x) || !isfinite(y) || !isfinite(depth)) {
+        return 0;
+    }
+    *out_x = x;
+    *out_y = y;
+    *out_depth = depth;
     return 1;
+}
+
+/* Vertice no espaco homogeneo (antes da divisao por w) com os
+ * atributos que o clipping interpola linearmente ao longo da aresta:
+ * como a transformacao de mundo para clip e afim, interpolar pelo
+ * mesmo t do corte e exato sobre a aresta original. */
+typedef struct {
+    float cx, cy, cz, cw;
+    mge_vec3 world;
+    float u, v;
+    float r, g, b;
+} clip_vertex;
+
+static clip_vertex clip_lerp(const clip_vertex *a, const clip_vertex *b,
+                             float t)
+{
+    clip_vertex out;
+    out.cx = a->cx + (b->cx - a->cx) * t;
+    out.cy = a->cy + (b->cy - a->cy) * t;
+    out.cz = a->cz + (b->cz - a->cz) * t;
+    out.cw = a->cw + (b->cw - a->cw) * t;
+    out.world = mge_vec3_make(
+        a->world.x + (b->world.x - a->world.x) * t,
+        a->world.y + (b->world.y - a->world.y) * t,
+        a->world.z + (b->world.z - a->world.z) * t);
+    out.u = a->u + (b->u - a->u) * t;
+    out.v = a->v + (b->v - a->v) * t;
+    out.r = a->r + (b->r - a->r) * t;
+    out.g = a->g + (b->g - a->g) * t;
+    out.b = a->b + (b->b - a->b) * t;
+    return out;
+}
+
+/* Distancia com sinal ao plano: >= 0 e o lado visivel.
+ * Plano 0 (near): cz >= -cw. Plano 1 (far): cz <= cw. Vale tambem
+ * atras da camera (cw < 0), onde os dois planos excluem o ponto. */
+static float clip_plane_distance(const clip_vertex *v, int plane)
+{
+    return plane == 0 ? v->cz + v->cw : v->cw - v->cz;
+}
+
+static unsigned char clip_channel(float v)
+{
+    if (!(v > 0.0f)) return 0;
+    if (v >= 255.0f) return 255;
+    return (unsigned char)(v + 0.5f);
+}
+
+int mge_clip_project_triangle(const mge_mat4 *view_projection,
+                              const mge_vertex tri[3],
+                              float screen_w, float screen_h,
+                              mge_clipped_vertex out[MGE_CLIP_MAX_VERTICES])
+{
+    /* Folga de 1 no buffer interno: cada plano soma no maximo 1
+     * vertice ao poligono (3 -> 4 -> 5). */
+    clip_vertex poly[MGE_CLIP_MAX_VERTICES + 1];
+    clip_vertex next[MGE_CLIP_MAX_VERTICES + 1];
+    int count = 3;
+    int i, plane;
+
+    if (!view_projection || !tri || !out ||
+        !isfinite(screen_w) || !isfinite(screen_h) ||
+        screen_w <= 0.0f || screen_h <= 0.0f) {
+        return 0;
+    }
+    for (i = 0; i < 3; i++) {
+        const mge_vertex *v = &tri[i];
+        const float *m = view_projection->m;
+        poly[i].cx = m[0] * v->position.x + m[4] * v->position.y +
+                     m[8] * v->position.z + m[12];
+        poly[i].cy = m[1] * v->position.x + m[5] * v->position.y +
+                     m[9] * v->position.z + m[13];
+        poly[i].cz = m[2] * v->position.x + m[6] * v->position.y +
+                     m[10] * v->position.z + m[14];
+        poly[i].cw = m[3] * v->position.x + m[7] * v->position.y +
+                     m[11] * v->position.z + m[15];
+        poly[i].world = v->position;
+        poly[i].u = v->u;
+        poly[i].v = v->v;
+        poly[i].r = (float)v->r;
+        poly[i].g = (float)v->g;
+        poly[i].b = (float)v->b;
+        if (!isfinite(poly[i].cx) || !isfinite(poly[i].cy) ||
+            !isfinite(poly[i].cz) || !isfinite(poly[i].cw) ||
+            !isfinite(poly[i].u) || !isfinite(poly[i].v)) {
+            return 0;
+        }
+    }
+
+    /* Sutherland-Hodgman contra near e depois far. */
+    for (plane = 0; plane < 2 && count > 0; plane++) {
+        int next_count = 0;
+        for (i = 0; i < count; i++) {
+            const clip_vertex *cur = &poly[i];
+            const clip_vertex *prev = &poly[(i + count - 1) % count];
+            float d_cur = clip_plane_distance(cur, plane);
+            float d_prev = clip_plane_distance(prev, plane);
+            int cur_in = d_cur >= 0.0f;
+            int prev_in = d_prev >= 0.0f;
+            if (cur_in != prev_in) {
+                /* Cruzamento: t onde a distancia zera ao longo da
+                 * aresta prev -> cur (denominador != 0 aqui). */
+                float t = d_prev / (d_prev - d_cur);
+                next[next_count++] = clip_lerp(prev, cur, t);
+            }
+            if (cur_in) {
+                next[next_count++] = *cur;
+            }
+        }
+        count = next_count;
+        for (i = 0; i < count; i++) {
+            poly[i] = next[i];
+        }
+    }
+    if (count < 3 || count > MGE_CLIP_MAX_VERTICES) {
+        return 0;
+    }
+
+    for (i = 0; i < count; i++) {
+        float depth;
+        if (!(poly[i].cw > 0.0f)) {
+            return 0; /* degenerado: sobre o olho, sem projecao */
+        }
+        /* Mesma conta de mge_project_vertex (divisao, nao 1/w):
+         * triangulo totalmente dentro sai identico ao caminho antigo. */
+        out[i].x = (poly[i].cx / poly[i].cw * 0.5f + 0.5f) * screen_w;
+        out[i].y = (0.5f - poly[i].cy / poly[i].cw * 0.5f) * screen_h;
+        depth = poly[i].cz / poly[i].cw * 0.5f + 0.5f;
+        if (!isfinite(out[i].x) || !isfinite(out[i].y) ||
+            !isfinite(depth)) {
+            return 0;
+        }
+        if (depth < 0.0f) depth = 0.0f;
+        if (depth > 1.0f) depth = 1.0f;
+        out[i].depth = depth;
+        out[i].world = poly[i].world;
+        out[i].u = poly[i].u;
+        out[i].v = poly[i].v;
+        out[i].r = clip_channel(poly[i].r);
+        out[i].g = clip_channel(poly[i].g);
+        out[i].b = clip_channel(poly[i].b);
+    }
+    return count;
 }
 
 int mge_mesh_make_box(mge_mesh *mesh, float sx, float sy, float sz,
@@ -272,16 +427,37 @@ int mge_mesh_transform_fog(const mge_mesh *mesh, const mge_mat4 *model,
                            mge_world_vertex *out, int capacity)
 {
     int i;
-    if (!mesh || !model || !out || capacity < mesh->vertex_count) {
+    if (!mesh || !model || !out || mesh->vertex_count < 0 ||
+        mesh->vertex_count > MGE_MESH_MAX_VERTICES ||
+        capacity < mesh->vertex_count ||
+        !isfinite(camera_pos.x) || !isfinite(camera_pos.y) ||
+        !isfinite(camera_pos.z) || !isfinite(fog_start) ||
+        !isfinite(fog_end)) {
         return -1;
+    }
+    for (i = 0; i < 16; i++) {
+        if (!isfinite(model->m[i])) {
+            return -1;
+        }
+    }
+    /* Primeira passada so valida: transformacao invalida (w ~ 0,
+     * posicao/uv nao finitos) retorna -1 sem escrever nada em `out`,
+     * em vez de devolver a coordenada local como se fosse a de
+     * mundo silenciosamente. */
+    for (i = 0; i < mesh->vertex_count; i++) {
+        const mge_vertex *v = &mesh->vertices[i];
+        mge_vec3 scratch;
+        if (!isfinite(v->u) || !isfinite(v->v) ||
+            !mge_mat4_transform_point(model, v->position, &scratch)) {
+            return -1;
+        }
     }
     for (i = 0; i < mesh->vertex_count; i++) {
         const mge_vertex *v = &mesh->vertices[i];
         mge_world_vertex *w = &out[i];
         float dist;
-        if (!mge_mat4_transform_point(model, v->position, &w->position)) {
-            w->position = v->position;
-        }
+        /* Ja validado acima: nao pode falhar nesta passada. */
+        mge_mat4_transform_point(model, v->position, &w->position);
         w->u = v->u;
         w->v = v->v;
         w->r = v->r;

@@ -1,5 +1,6 @@
 #include "mgeps2/chunk_cache.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stddef.h>
 
@@ -99,6 +100,9 @@ static int evict_lru(mge_chunk_cache *cache, int exclude)
 void mge_chunk_cache_init(mge_chunk_cache *cache, uint32_t budget_bytes)
 {
     int i;
+    if (cache == NULL) {
+        return;
+    }
     for (i = 0; i < MGE_CHUNK_CACHE_MAX; i++) {
         cache->entries[i].used = 0;
         cache->entries[i].bytes = 0;
@@ -243,7 +247,18 @@ int mge_chunk_cache_pin(mge_chunk_cache *cache, int cx, int cz, int lod)
     if (index < 0) {
         return 0;
     }
-    cache->entries[index].pin_count++;
+    /*
+     * Satura em INT_MAX: pin sem unpin pareado (ex.: uma vez por
+     * frame) estouraria int, viraria negativo e a entrada fixada
+     * passaria a ser evictavel. Negativo corrompido volta ao
+     * invariante antes de contar: pin sempre fixa de verdade.
+     */
+    if (cache->entries[index].pin_count < 0) {
+        cache->entries[index].pin_count = 0;
+    }
+    if (cache->entries[index].pin_count < INT_MAX) {
+        cache->entries[index].pin_count++;
+    }
     return 1;
 }
 
@@ -260,6 +275,9 @@ int mge_chunk_cache_unpin(mge_chunk_cache *cache, int cx, int cz, int lod)
     }
     if (cache->entries[index].pin_count > 0) {
         cache->entries[index].pin_count--;
+    } else {
+        /* Nunca negativo, nem se o contador veio corrompido. */
+        cache->entries[index].pin_count = 0;
     }
     return 1;
 }
@@ -586,6 +604,9 @@ int mge_chunk_prefetch_fit_count(const mge_prefetch_request *requests,
 void mge_prefetch_scheduler_init(mge_prefetch_scheduler *scheduler,
                                  uint32_t frame_budget_bytes)
 {
+    if (scheduler == NULL) {
+        return;
+    }
     scheduler->frame_budget_bytes = frame_budget_bytes;
     scheduler->credit_bytes = 0;
     scheduler->frames = 0;

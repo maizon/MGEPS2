@@ -2,6 +2,10 @@
 
 #include <math.h>
 
+/* Capacidade do heap do A*: ver a prova do limite de insercoes em
+ * mge_ai_find_path. */
+#define MGE_AI_HEAP_CAPACITY (MGE_AI_GRID_MAX * MGE_AI_GRID_MAX * 4 + 1)
+
 static int clamp_int(int value, int low, int high)
 {
     if (value < low) return low;
@@ -88,6 +92,11 @@ int mge_ai_find_path(const mge_ai_grid *grid, mge_ai_cell start,
 
     if (out_length) *out_length = 0;
     if (!grid || !out_path || out_capacity <= 0) return 0;
+    /* Grade montada na mao fora da faixa do init estouraria as areas
+     * fixas abaixo: rejeita em vez de escrever fora. */
+    if (grid->width < 1 || grid->width > MGE_AI_GRID_MAX ||
+        grid->height < 1 || grid->height > MGE_AI_GRID_MAX)
+        return 0;
     if (mge_ai_grid_is_blocked(grid, start.x, start.z) ||
         mge_ai_grid_is_blocked(grid, goal.x, goal.z))
         return 0;
@@ -104,10 +113,16 @@ int mge_ai_find_path(const mge_ai_grid *grid, mge_ai_cell start,
     state[start_index] = 1;
 
     /* Heap binario de abertos (f, indice): sem varrer a grade inteira
-     * a cada passo. Entradas velhas sao descartadas ao sair do heap. */
+     * a cada passo. Entradas velhas sao descartadas ao sair do heap.
+     * Capacidade dimensionada pelo limite demonstrado de insercoes:
+     * cada celula fecha no maximo uma vez e ao fechar relaxa no
+     * maximo 4 vizinhos, mais a insercao inicial, logo nunca ha mais
+     * de 4*cells+1 insercoes no total (insercoes duplicadas por
+     * melhora de g existem: ver tests/test_audit_p1.c). O tamanho
+     * antigo, 2*cells, nao tinha essa garantia. */
     {
-        static int heap_index[MGE_AI_GRID_MAX * MGE_AI_GRID_MAX * 2];
-        static int heap_f[MGE_AI_GRID_MAX * MGE_AI_GRID_MAX * 2];
+        static int heap_index[MGE_AI_HEAP_CAPACITY];
+        static int heap_f[MGE_AI_HEAP_CAPACITY];
         int heap_count = 0;
 
         heap_index[0] = start_index;
@@ -171,6 +186,11 @@ int mge_ai_find_path(const mge_ai_grid *grid, mge_ai_cell start,
                 state[neighbor] = 1;
                 ncell.x = nx;
                 ncell.z = nz;
+                /* Inalcancavel pela prova de capacidade acima; se um
+                 * dia a logica mudar, nunca escreve fora do heap
+                 * (a celula fica aberta sem entrada e a busca pode
+                 * falhar, mas a memoria fica intacta). */
+                if (heap_count >= MGE_AI_HEAP_CAPACITY) continue;
                 pos = heap_count++;
                 heap_index[pos] = neighbor;
                 heap_f[pos] = tentative + heuristic(ncell, goal);

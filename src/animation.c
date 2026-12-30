@@ -14,6 +14,17 @@ static float clampf(float v, float lo, float hi)
     return v;
 }
 
+/*
+ * Contagem de ossos valida e 0..MGE_MAX_BONES. Struct montada na
+ * mao ou corrompida com bone_count fora disso indexava parent[],
+ * translation[] e done[] alem do fim (ou antes do inicio, com
+ * negativo); toda entrada que usa a contagem checa aqui antes.
+ */
+static int bone_count_valid(int bone_count)
+{
+    return bone_count >= 0 && bone_count <= MGE_MAX_BONES;
+}
+
 /* --- Quaternion ------------------------------------------------------- */
 
 mge_quat mge_quat_identity(void)
@@ -145,6 +156,9 @@ mge_mat4 mge_quat_to_mat4(mge_quat q, mge_vec3 translation)
 void mge_skeleton_init(mge_skeleton *skeleton)
 {
     int i;
+    if (skeleton == NULL) {
+        return;
+    }
     skeleton->bone_count = 0;
     for (i = 0; i < MGE_MAX_BONES; i++) {
         skeleton->parent[i] = MGE_BONE_NO_PARENT;
@@ -155,7 +169,8 @@ void mge_skeleton_init(mge_skeleton *skeleton)
 int mge_skeleton_add_bone(mge_skeleton *skeleton, int parent)
 {
     int index;
-    if (skeleton->bone_count >= MGE_MAX_BONES) {
+    if (skeleton == NULL || !bone_count_valid(skeleton->bone_count) ||
+        skeleton->bone_count >= MGE_MAX_BONES) {
         return -1;
     }
     if (parent != MGE_BONE_NO_PARENT &&
@@ -172,7 +187,9 @@ int mge_skeleton_add_bone(mge_skeleton *skeleton, int parent)
 int mge_skeleton_set_inverse_bind(mge_skeleton *skeleton, int bone,
                                   const mge_mat4 *inverse_bind)
 {
-    if (bone < 0 || bone >= skeleton->bone_count) {
+    if (skeleton == NULL || inverse_bind == NULL ||
+        !bone_count_valid(skeleton->bone_count) ||
+        bone < 0 || bone >= skeleton->bone_count) {
         return 0;
     }
     skeleton->inverse_bind[bone] = *inverse_bind;
@@ -182,6 +199,9 @@ int mge_skeleton_set_inverse_bind(mge_skeleton *skeleton, int bone,
 void mge_pose_init_identity(mge_pose *pose, int bone_count)
 {
     int i;
+    if (pose == NULL) {
+        return;
+    }
     if (bone_count < 0) {
         bone_count = 0;
     }
@@ -198,7 +218,8 @@ void mge_pose_init_identity(mge_pose *pose, int bone_count)
 int mge_pose_set_bone(mge_pose *pose, int bone, mge_vec3 translation,
                       mge_quat rotation)
 {
-    if (bone < 0 || bone >= pose->bone_count) {
+    if (pose == NULL || !bone_count_valid(pose->bone_count) ||
+        bone < 0 || bone >= pose->bone_count) {
         return 0;
     }
     pose->translation[bone] = translation;
@@ -210,7 +231,9 @@ int mge_pose_blend(const mge_pose *a, const mge_pose *b, float weight,
                    mge_pose *out)
 {
     int i;
-    if (a->bone_count != b->bone_count) {
+    if (a == NULL || b == NULL || out == NULL ||
+        !bone_count_valid(a->bone_count) ||
+        a->bone_count != b->bone_count) {
         return 0;
     }
     weight = clampf(weight, 0.0f, 1.0f);
@@ -236,7 +259,9 @@ int mge_pose_evaluate_world(const mge_skeleton *skeleton,
     int done[MGE_MAX_BONES];
     int remaining, i;
 
-    if (pose->bone_count != skeleton->bone_count) {
+    if (skeleton == NULL || pose == NULL || out_world == NULL ||
+        !bone_count_valid(skeleton->bone_count) ||
+        pose->bone_count != skeleton->bone_count) {
         return 0;
     }
     for (i = 0; i < skeleton->bone_count; i++) {
@@ -286,7 +311,8 @@ int mge_pose_evaluate_skin(const mge_skeleton *skeleton,
 {
     mge_mat4 world[MGE_MAX_BONES];
     int i;
-    if (!mge_pose_evaluate_world(skeleton, pose, world)) {
+    if (out_skin == NULL ||
+        !mge_pose_evaluate_world(skeleton, pose, world)) {
         return 0;
     }
     for (i = 0; i < skeleton->bone_count; i++) {
@@ -311,7 +337,11 @@ static int influence_count_clamped(const mge_skin_vertex *vertex)
 
 float mge_skin_normalize_weights(mge_skin_vertex *vertex)
 {
-    int i, count = influence_count_clamped(vertex);
+    int i, count;
+    if (vertex == NULL) {
+        return 0.0f;
+    }
+    count = influence_count_clamped(vertex);
     float sum = 0.0f;
     for (i = 0; i < count; i++) {
         if (vertex->weights[i] > 0.0f) {
@@ -335,10 +365,20 @@ int mge_skin_transform_vertex(const mge_skin_vertex *vertex,
                               mge_vec3 *out_position,
                               mge_vec3 *out_normal)
 {
-    int i, count = influence_count_clamped(vertex);
+    int i, count;
     float weight_sum = 0.0f;
     mge_vec3 pos = mge_vec3_make(0.0f, 0.0f, 0.0f);
     mge_vec3 normal = mge_vec3_make(0.0f, 0.0f, 0.0f);
+
+    if (vertex == NULL || out_position == NULL) {
+        return 0;
+    }
+    /* Sem matrizes (ou contagem invalida) nenhuma influencia vale:
+       cai no fallback que copia a entrada, sem dereferenciar NULL. */
+    if (skin_matrices == NULL || matrix_count < 0) {
+        matrix_count = 0;
+    }
+    count = influence_count_clamped(vertex);
 
     for (i = 0; i < count; i++) {
         int bone = vertex->bones[i];
@@ -392,6 +432,9 @@ int mge_skin_transform_vertices(const mge_skin_vertex *vertices, int count,
                                 mge_vec3 *out_normals)
 {
     int i, transformed = 0;
+    if (vertices == NULL || out_positions == NULL || count <= 0) {
+        return 0;
+    }
     for (i = 0; i < count; i++) {
         mge_vec3 *out_normal = out_normals != NULL ? &out_normals[i] : NULL;
         transformed += mge_skin_transform_vertex(

@@ -216,3 +216,61 @@ bytes):
 
 Nenhuma causa declarada ainda: a sequencia de cores na foto/
 video do Maicon e a prova que separa as hipoteses.
+
+### Rodada 2026-12-30 (noite): variantes de apresentacao + audio + auditoria
+
+Foto nova do Maicon: tela preta persiste na ISO 640x448
+(overlay ARMSX2: 640x448 NTSC Interlaced Field, EE 61,2%,
+GS 14,9%, VU 0,0%, GPU 8,1%, Speed 100%). Nem vermelho nem
+cores por etapa apresentaram. Referencia trazida por ele
+(ProjectLiberty, estudo de conceito sem copia): framebuffer
+512x448 16-bit, depth 24-bit, layout fixo de VRAM, espera
+vblank e desenha a lista anterior a 30 fps — 512 de largura
+funciona la; largura nao e o problema.
+
+Diagnostico minimo novo, antes de qualquer cena/pad/VU1/audio:
+duas variantes single buffer em sequencia, clear solido
+redesenhado a cada frame, ordem do sample teapot (send ->
+vsync -> draw_wait_finish -> set_framebuffer_filtered), fundo
+do merge magenta:
+- A vermelho ~3 s: estilo sample, 640x512, fb 32-bit, depth 32.
+- B verde ~3 s: estilo referencia, 512x448, fb 16-bit
+  (GS_PSM_16), depth 24-bit (GS_ZBUF_24), VRAM sequencial
+  desde o bloco 0.
+Leitura: vermelho = variante sample apresenta; verde =
+variante referencia apresenta; magenta = so o merge; preto =
+nem merge (modo/display/registradores). Depois as etapas
+coloridas e a cena 640x512. Nenhuma causa declarada sem a
+foto/relato dele.
+
+Audio (silencio): auditoria contra o sample playwav e o
+binario do audsrv.irx achou bug deterministico nosso: ring de
+9400 bytes a 22050/16/estereo e o gate antigo exigia
+available() >= 35280 — nenhum byte era enfileirado. Corrigido
+com feeder nao-bloqueante em chunks de 2048, retornos
+registrados no overlay (L/M/R/I/F/V, AV/S/E) e beep curto
+distinto subindo de tom por etapa do boot (440..1320 Hz).
+Prova continua sendo ele ouvir/fotografar os numeros.
+
+VU1: RGBAQ era gravado em float (byte baixo zero = cubo preto
+se executasse); corrigido para inteiro. VU 0% e esperado para
+36 vertices (~0,05% do frame). Overlay ganhou contadores
+VUF/CPUF/REJ e TEX 4BPP/RGBA. Equivalencia VU1xCPU nao
+declarada sem prova no alvo.
+
+Textura: leitor .mgtx no nucleo C (499 checks + prova cruzada
+C x Python), checker procedural quantizado 4bpp, empacotado
+.mgtx em memoria, relido pelo parser e enviado como
+PSMT4+CLUT com fallback RGBA32.
+
+Auditoria externa (GPT) verificada item a item: P0 save
+mcWrite sem conferir retorno (confirmado/corrigido), arena
+overflow (confirmado/corrigido), vram overflow (confirmado/
+corrigido); P1 clipping near/far (confirmado/implementado e
+ligado no emissor), camera invalida (confirmado/corrigido),
+heap A* 2x sem garantia (risco confirmado, 4x+1 com prova e
+guarda), animation ossos (confirmado/corrigido), mesh
+transform silencioso (confirmado/corrigido), chunk_cache pin
+overflow (confirmado/corrigido); medios refutados com
+evidencia: audio ring sem concorrencia no uso atual,
+render_queue qsort ~0,17 ms cheio (~1% do frame).

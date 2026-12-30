@@ -17,7 +17,9 @@ typedef struct {
 
 void mge_arena_init(mge_arena *arena, void *memory, size_t capacity);
 
-/* Retorna NULL se nao couber. alignment deve ser potencia de dois. */
+/* Retorna NULL se nao couber, se a arena/memoria for NULL ou se
+   alignment nao for potencia de dois (0 conta como 1). Tamanhos e
+   alinhamentos gigantes sao recusados sem overflow. */
 void *mge_arena_alloc(mge_arena *arena, size_t size, size_t alignment);
 
 /* Libera tudo de uma vez (ex.: fim do frame, troca de area). */

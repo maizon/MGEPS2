@@ -38,3 +38,19 @@ formatos, textos ou assets. A MGEPS2 é escrita do zero.
 - Não copiar código, formatos internos, nomes ou assets da referência.
 - Não converter conteúdo de nenhum jogo comercial.
 - Não declarar paridade sem prova medida no PS2/PCSX2.
+
+## Apresentacao: comparacao 2026-12-30 (conceito, sem copia)
+
+Referencia (TECHNICAL.md publico): framebuffer 512x448
+16-bit em dois buffers com layout fixo de VRAM em blocos,
+depth 24-bit, duas command lists, espera vblank e desenha a
+lista anterior, alvo 30 fps. Nosso caminho: libgraph/libdraw
+do PS2SDK, framebuffer 32-bit alocado por graph_vram_allocate,
+double buffer com flip apos vsync. Como 512 apresenta la,
+largura nao explica nossa tela preta no ARMSX2; candidatas:
+PSM 16 vs 32, layout de VRAM, interlace/field e registradores
+de display, alpha/merge, ordem flip/vsync. Diagnostico no
+boot roda as duas variantes em sequencia (640x512/32 vermelho,
+512x448/16+depth24 verde) para a foto do Maicon separar.
+Nenhum codigo/texto da referencia foi copiado; so o conceito
+de formato de framebuffer/depth/layout.

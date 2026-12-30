@@ -94,6 +94,8 @@
 #include "mgeps2/collision.h"
 #include "mgeps2/hud.h"
 #include "mgeps2/mesh.h"
+#include "mgeps2/mgtx.h"
+#include "mgeps2/texquant.h"
 #include "mgeps2/profiler.h"
 #include "mgeps2/save.h"
 #include "mgeps2/stream.h"
@@ -104,7 +106,7 @@
  * 640x448 e nada apresentou (log 2026-12-30, ELF rodando a
  * 59 fps com tela preta): alinhar framebuffer e display. */
 #define SCREEN_W 640
-#define SCREEN_H 448
+#define SCREEN_H 512 /* altura dos samples de desenho (640x512) */
 #define TEX_SIZE 64
 /* Origem do sistema de coordenadas do GS (centro em 2048,2048). */
 #define GS_OX (2048.0f - SCREEN_W / 2.0f)
@@ -140,6 +142,10 @@ static packet2_t *vu_packet = NULL;
 static int vu_ready = 0;    /* microprograma enviado ao VU1 */
 static int vu_enabled = 1;  /* Quadrado alterna */
 static int vu_used = 0;     /* ultimo frame desenhou pelo VU1 */
+static long vu_frames = 0;  /* frames do cubo pelo VU1 (diag) */
+static long cpu_frames = 0; /* frames do cubo pela CPU (diag) */
+static long vu_reject = 0;  /* VU1 recusou (w<=0.2): fallback */
+static int tex_4bpp = 0;    /* textura .mgtx 4bpp via CLUT ativa */
 
 /* ---- Chunk real .mgck (melhor esforco) ---- */
 #define CHUNK_FILE_MAX (256 * 1024)
@@ -267,33 +273,127 @@ static void init_gs(void)
                      GS_PSM_32, 0, 0);
 }
 
+
+/* Configuracao de CLUT vigente (4bpp) ou neutra (RGBA32). */
+static clutbuffer_t clut_cfg;
+
+static void put_u16le(unsigned char *p, unsigned int v)
+{
+    p[0] = (unsigned char)(v & 0xFF);
+    p[1] = (unsigned char)((v >> 8) & 0xFF);
+}
+
+static void put_u32le(unsigned char *p, unsigned int v)
+{
+    p[0] = (unsigned char)(v & 0xFF);
+    p[1] = (unsigned char)((v >> 8) & 0xFF);
+    p[2] = (unsigned char)((v >> 16) & 0xFF);
+    p[3] = (unsigned char)((v >> 24) & 0xFF);
+}
+
+/* Textura do cubo/torre: checker procedural quantizado 4bpp,
+ * empacotado como .mgtx em memoria, lido de volta pelo parser
+ * do nucleo (mge_mgtx_parse) e enviado ao GS como PSMT4+CLUT.
+ * Qualquer falha cai para o caminho RGBA32 antigo. */
 static void upload_texture(void)
 {
+    static unsigned char mgtx_buf[32 + 16 * 4 + TEX_SIZE * TEX_SIZE / 2]
+        __attribute__((aligned(64)));
+    static unsigned char clut_pixels[16 * 4] __attribute__((aligned(64)));
+    static uint32_t rgba[TEX_SIZE * TEX_SIZE];
+    static uint32_t palette[16];
+    static uint32_t scratch[TEX_SIZE * TEX_SIZE];
+    static unsigned char packed[TEX_SIZE * TEX_SIZE / 2];
     packet_t *packet = packet_init(1200, PACKET_NORMAL);
     qword_t *q = packet->data;
-    clutbuffer_t clut;
+    mge_mgtx_texture tex;
+    unsigned int total;
+    int i;
 
     mge_texture_checker(tex_pixels, TEX_SIZE, TEX_SIZE, 8,
                         240, 240, 240, 30, 90, 200);
+    clut_cfg.address = 0;
+    clut_cfg.psm = 0;
+    clut_cfg.storage_mode = CLUT_STORAGE_MODE1;
+    clut_cfg.start = 0;
+    clut_cfg.load_method = CLUT_NO_LOAD;
+    tex_4bpp = 0;
 
-    clut.address = 0;
-    clut.psm = 0;
-    clut.storage_mode = CLUT_STORAGE_MODE1;
-    clut.start = 0;
-    clut.load_method = CLUT_NO_LOAD;
+    for (i = 0; i < TEX_SIZE * TEX_SIZE; i++) {
+        rgba[i] = ((uint32_t)tex_pixels[i * 4] << 24) |
+                  ((uint32_t)tex_pixels[i * 4 + 1] << 16) |
+                  ((uint32_t)tex_pixels[i * 4 + 2] << 8) | 255u;
+    }
+    if (mge_texquant_quantize(rgba, TEX_SIZE, TEX_SIZE,
+                              MGE_TEXQUANT_4BPP, palette, 16,
+                              packed, (int)sizeof(packed),
+                              scratch, TEX_SIZE * TEX_SIZE,
+                              NULL) == MGE_TEXQUANT_OK) {
+        total = 32 + 16 * 4 + TEX_SIZE * TEX_SIZE / 2;
+        memcpy(mgtx_buf, "MGTX", 4);
+        put_u16le(mgtx_buf + 4, MGE_MGTX_FORMAT_VERSION);
+        put_u16le(mgtx_buf + 6, 32);
+        put_u32le(mgtx_buf + 8, TEX_SIZE);
+        put_u32le(mgtx_buf + 12, TEX_SIZE);
+        put_u32le(mgtx_buf + 16, MGE_MGTX_FORMAT_4BPP);
+        put_u32le(mgtx_buf + 20, 16);
+        put_u32le(mgtx_buf + 24, total);
+        put_u32le(mgtx_buf + 28, 0);
+        for (i = 0; i < 16; i++) {
+            mgtx_buf[32 + i * 4] = (unsigned char)(palette[i] >> 24);
+            mgtx_buf[32 + i * 4 + 1] = (unsigned char)(palette[i] >> 16);
+            mgtx_buf[32 + i * 4 + 2] = (unsigned char)(palette[i] >> 8);
+            mgtx_buf[32 + i * 4 + 3] = 255;
+        }
+        memcpy(mgtx_buf + 32 + 16 * 4, packed, sizeof(packed));
+        put_u32le(mgtx_buf + 28, mge_mgtx_checksum(mgtx_buf, total));
+        if (mge_mgtx_parse(mgtx_buf, total, &tex) == MGE_MGTX_OK &&
+            tex.format == MGE_MGTX_FORMAT_4BPP) {
+            int clut_addr = graph_vram_allocate(8, 2, GS_PSM_32,
+                                                GRAPH_ALIGN_BLOCK);
+            if (clut_addr >= 0) {
+                memcpy(clut_pixels, tex.palette, 16 * 4);
+                for (i = 0; i < 16; i++) {
+                    clut_pixels[i * 4 + 3] = 0x80; /* alfa GS opaco */
+                }
+                texture.psm = GS_PSM_4;
+                q = draw_texture_transfer(q, (void *)tex.pixels,
+                                          TEX_SIZE, TEX_SIZE,
+                                          GS_PSM_4, texture.address,
+                                          texture.width);
+                q = draw_texture_transfer(q, clut_pixels, 8, 2,
+                                          GS_PSM_32, clut_addr, 8);
+                q = draw_texture_flush(q);
+                clut_cfg.address = clut_addr;
+                clut_cfg.psm = GS_PSM_32;
+                clut_cfg.load_method = CLUT_LOAD;
+                q = draw_texturebuffer(q, 0, &texture, &clut_cfg);
+                q = draw_finish(q);
+                dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
+                                        q - packet->data, 0, 0);
+                dma_wait_fast();
+                draw_wait_finish();
+                packet_free(packet);
+                tex_4bpp = 1;
+                return;
+            }
+        }
+    }
 
+    /* Fallback RGBA32 (caminho antigo). */
+    texture.psm = GS_PSM_32;
     q = draw_texture_transfer(q, tex_pixels, TEX_SIZE, TEX_SIZE,
                               GS_PSM_32, texture.address, texture.width);
     q = draw_texture_flush(q);
-    q = draw_texturebuffer(q, 0, &texture, &clut);
+    q = draw_texturebuffer(q, 0, &texture, &clut_cfg);
     q = draw_finish(q);
-
     dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
                             q - packet->data, 0, 0);
     dma_wait_fast();
     draw_wait_finish();
     packet_free(packet);
 }
+
 
 static void init_pad(void)
 {
@@ -335,6 +435,11 @@ static void save_to_memory_card(float angle_y)
     }
     mcWrite(fd, bytes, size);
     mcSync(0, NULL, &ret);
+    if (ret != size) { /* P0 auditoria: escrita curta/erro */
+        mcClose(fd);
+        mcSync(0, NULL, &ret);
+        return;
+    }
     mcClose(fd);
     mcSync(0, NULL, &ret);
 }
@@ -399,24 +504,59 @@ static void batch_vertex(batch_t *batch, const mge_mat4 *vp,
     batch->slots[batch->count++] = xyz.xyz;
 }
 
-/* Projeta os 3 vertices; se algum estiver atras/fora, descarta o
- * triangulo inteiro (sem clipping de verdade nesta fase). */
+
+/* Clipping near/far de verdade (auditoria P1): triangulo que
+ * cruza o near nao some mais inteiro; o nucleo recorta em
+ * espaco homogeneo e devolve poligono de 3..5 vertices, que
+ * emitimos em leque. Guarda contra coordenada de tela absurda
+ * (planos laterais nao recortados) p/ nao estourar o cast GS. */
 static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                            mge_vec3 cam_pos, const emit_vertex tri[3])
 {
-    float sx[3], sy[3], depth[3];
-    int i, need = batch->textured ? 9 : 6;
-    if (batch->count + need > batch->limit) {
+    mge_vertex in[3];
+    mge_clipped_vertex out[MGE_CLIP_MAX_VERTICES];
+    int i, n, need = batch->textured ? 9 : 6;
+    for (i = 0; i < 3; i++) {
+        in[i].position = tri[i].pos;
+        in[i].u = tri[i].u;
+        in[i].v = tri[i].v;
+        in[i].r = tri[i].r;
+        in[i].g = tri[i].g;
+        in[i].b = tri[i].b;
+    }
+    n = mge_clip_project_triangle(vp, in, SCREEN_W, SCREEN_H, out);
+    if (n < 3) {
         return;
     }
-    for (i = 0; i < 3; i++) {
-        if (!mge_project_vertex(vp, tri[i].pos, SCREEN_W, SCREEN_H,
-                                &sx[i], &sy[i], &depth[i])) {
+    for (i = 1; i + 1 < n; i++) {
+        int idx[3];
+        int k, ok = 1;
+        idx[0] = 0; idx[1] = i; idx[2] = i + 1;
+        if (batch->count + need > batch->limit) {
             return;
         }
-    }
-    for (i = 0; i < 3; i++) {
-        batch_vertex(batch, vp, cam_pos, &tri[i], sx[i], sy[i], depth[i]);
+        for (k = 0; k < 3; k++) {
+            float sx = out[idx[k]].x, sy = out[idx[k]].y;
+            if (sx < -4096.0f || sx > 4096.0f ||
+                sy < -4096.0f || sy > 4096.0f) {
+                ok = 0;
+            }
+        }
+        if (!ok) {
+            continue;
+        }
+        for (k = 0; k < 3; k++) {
+            emit_vertex v;
+            v.pos = out[idx[k]].world;
+            v.u = out[idx[k]].u;
+            v.v = out[idx[k]].v;
+            v.r = out[idx[k]].r;
+            v.g = out[idx[k]].g;
+            v.b = out[idx[k]].b;
+            batch_vertex(batch, vp, cam_pos, &v,
+                         out[idx[k]].x, out[idx[k]].y,
+                         out[idx[k]].depth);
+        }
     }
 }
 
@@ -1273,10 +1413,10 @@ static int vu1_draw_cube(const mge_mesh *cube, const mge_mat4 *mvp,
         stq->f[1] = v.v / w;
         stq->f[2] = 1.0f / w;
         stq->f[3] = 0.0f;
-        rgba->f[0] = (float)r;
-        rgba->f[1] = (float)g;
-        rgba->f[2] = (float)b;
-        rgba->f[3] = 128.0f;
+        rgba->u[0] = r; /* RGBAQ packed: inteiro no byte baixo */
+        rgba->u[1] = g;
+        rgba->u[2] = b;
+        rgba->u[3] = 128;
         pos->f[0] = v.position.x;
         pos->f[1] = v.position.y;
         pos->f[2] = v.position.z;
@@ -1376,58 +1516,112 @@ static void try_load_chunk_file(void)
     chunk_origin = "PROC";
 }
 
-/* ---- Audio: audsrv embutido + tom do mixer do nucleo ---- */
-static void audio_play_tone(void)
+
+/* ---- Audio audsrv: feeder nao-bloqueante + status completo ----
+ * Auditoria 2026-12-30 (sample playwav + binario do IRX): o ring
+ * do audsrv a 22050/16/estereo tem 9400 bytes; o gate antigo
+ * available() >= 35280 nunca abria e nenhum byte era enfileirado.
+ * Agora: chunks de 2048 por polling (wait_audio nao tem timeout),
+ * retornos registrados e beep curto distinto por etapa do boot. */
+static int aud_libsd = 0, aud_mod_id = 0, aud_mod_res = 0;
+static int aud_init_ret = 0, aud_fmt_ret = 0, aud_vol_ret = 0;
+static int aud_last_avail = -1, aud_last_err = 0, aud_sent_total = 0;
+static int beep_bytes = 0, beep_offset = 0, beep_pending_hz = 0;
+#define BEEP_FRAMES 2646 /* 0,12 s a 22050 Hz */
+
+static void audio_beep(int hz);
+
+static void audio_pump(void)
 {
-    int bytes = TONE_FRAMES * 2 * (int)sizeof(short);
     if (!audio_ready) {
         return;
     }
-    if (audsrv_available() >= bytes) {
-        audsrv_play_audio((const char *)tone_stereo, bytes);
+    while (beep_offset < beep_bytes) {
+        int avail = audsrv_available();
+        int n, ret;
+        aud_last_avail = avail;
+        if (avail <= 0) {
+            break;
+        }
+        n = beep_bytes - beep_offset;
+        if (n > 2048) n = 2048;
+        if (n > avail) n = avail;
+        ret = audsrv_play_audio((const char *)tone_stereo + beep_offset, n);
+        if (ret <= 0) {
+            aud_last_err = audsrv_get_error();
+            beep_bytes = beep_offset;
+            break;
+        }
+        beep_offset += ret;
+        aud_sent_total += ret;
     }
+    if (beep_offset >= beep_bytes && beep_pending_hz) {
+        int hz = beep_pending_hz;
+        beep_pending_hz = 0;
+        audio_beep(hz);
+    }
+}
+
+static void audio_beep(int hz)
+{
+    mge_audio_mixer mixer;
+    int i;
+    if (!audio_ready) {
+        return;
+    }
+    if (beep_offset < beep_bytes) {
+        beep_pending_hz = hz;
+        return;
+    }
+    for (i = 0; i < BEEP_FRAMES; i++) {
+        float t = (float)i / (float)TONE_RATE;
+        float env = 1.0f - 0.5f * (float)i / (float)BEEP_FRAMES;
+        tone_source[i] = (short)(sinf(6.2831853f * (float)hz * t) *
+                                 env * 16000.0f);
+    }
+    mge_audio_mixer_init(&mixer);
+    mge_audio_play(&mixer, tone_source, BEEP_FRAMES, 1.0f, 0.0f, 0);
+    mge_audio_mix(&mixer, tone_stereo, BEEP_FRAMES);
+    beep_bytes = BEEP_FRAMES * 2 * (int)sizeof(short);
+    beep_offset = 0;
+    audio_pump();
+}
+
+static void audio_play_tone(void)
+{
+    audio_beep(880); /* Circulo */
 }
 
 static void audio_init_best_effort(void)
 {
     audsrv_fmt_t format;
-    mge_audio_mixer mixer;
-    int mod_res = 0;
-    int i;
-
-    /* Tom seno 440 Hz com envelope, misturado pelo nucleo. */
-    for (i = 0; i < TONE_FRAMES; i++) {
-        float t = (float)i / (float)TONE_RATE;
-        float envelope = 1.0f - (float)i / (float)TONE_FRAMES;
-        tone_source[i] = (short)(sinf(6.2831853f * 440.0f * t) *
-                                 envelope * 12000.0f);
-    }
-    mge_audio_mixer_init(&mixer);
-    mge_audio_play(&mixer, tone_source, TONE_FRAMES, 0.9f, 0.0f, 0);
-    mge_audio_mix(&mixer, tone_stereo, TONE_FRAMES);
-
-    SifLoadModule("rom0:LIBSD", 0, NULL);
-    if (SifExecModuleBuffer(_binary_audsrv_irx_start,
-                            (u32)(_binary_audsrv_irx_end -
-                                  _binary_audsrv_irx_start),
-                            0, NULL, &mod_res) < 0) {
+    aud_libsd = SifLoadModule("rom0:LIBSD", 0, NULL);
+    aud_mod_id = SifExecModuleBuffer(_binary_audsrv_irx_start,
+        (u32)(_binary_audsrv_irx_end - _binary_audsrv_irx_start),
+        0, NULL, &aud_mod_res);
+    if (aud_mod_id < 0) {
         audio_ready = 0;
         return;
     }
-    if (audsrv_init() != AUDSRV_ERR_NOERROR) {
+    aud_init_ret = audsrv_init();
+    if (aud_init_ret != AUDSRV_ERR_NOERROR) {
+        aud_last_err = audsrv_get_error();
         audio_ready = 0;
         return;
     }
     format.freq = TONE_RATE;
     format.bits = 16;
     format.channels = 2;
-    if (audsrv_set_format(&format) != AUDSRV_ERR_NOERROR) {
+    aud_fmt_ret = audsrv_set_format(&format);
+    if (aud_fmt_ret != AUDSRV_ERR_NOERROR) {
+        aud_last_err = audsrv_get_error();
         audio_ready = 0;
         return;
     }
-    audsrv_set_volume(70);
+    aud_vol_ret = audsrv_set_volume(MAX_VOLUME);
+    aud_last_avail = audsrv_available(); /* esperado ~4700 */
     audio_ready = 1;
-    audio_play_tone(); /* beep de prova no boot */
+    audio_beep(440);
 }
 
 /* ---- Overlay 2D: sprites + fonte propria ---- */
@@ -1508,6 +1702,75 @@ static void draw_text(sprite_batch *batch, float x, float y, int scale,
  * framebuffer exibido). Se travar, a ultima etapa fica na tela
  * para fotografar. Chunk e audio sairam do caminho critico:
  * rodam depois do primeiro frame da cena, tambem com estagio. */
+
+
+/* ---- Teste minimo de apresentacao: duas variantes ----
+ * Tela preta persistiu a 640x448 com etapas coloridas (foto
+ * 2026-12-30, ARMSX2). Antes de tudo, single buffer, clear
+ * solido redesenhado a cada frame, ordem do sample teapot
+ * (send -> vsync -> draw_wait_finish -> set_framebuffer):
+ *   A (vermelho, ~3 s): estilo sample draw/cube: 640x512,
+ *      framebuffer 32-bit, depth 32-bit.
+ *   B (verde, ~3 s): estilo referencia estudada (conceito, sem
+ *      copia): 512x448, framebuffer 16-bit, depth 24-bit,
+ *      layout de VRAM fixo sequencial desde o bloco 0.
+ * Fundo do merge circuit magenta nas duas: magenta = so o
+ * merge aparece; vermelho/verde = aquela variante apresenta;
+ * preto = nem merge. Depois limpa a VRAM e o init_gs da cena
+ * aloca do zero. */
+static void minimal_variant(int width, int height, int psm,
+                            int zsm, unsigned char r,
+                            unsigned char g, unsigned char b)
+{
+    framebuffer_t fb;
+    zbuffer_t zb;
+    packet_t *packet = packet_init(64, PACKET_NORMAL);
+    int i;
+    if (packet == NULL) {
+        return;
+    }
+    graph_vram_clear();
+    fb.width = width;
+    fb.height = height;
+    fb.mask = 0;
+    fb.psm = psm;
+    fb.address = graph_vram_allocate(width, height, psm,
+                                     GRAPH_ALIGN_PAGE);
+    zb.enable = DRAW_ENABLE;
+    zb.mask = 0;
+    zb.method = ZTEST_METHOD_GREATER_EQUAL;
+    zb.zsm = zsm;
+    zb.address = graph_vram_allocate(width, height, zsm,
+                                     GRAPH_ALIGN_PAGE);
+    graph_initialize(fb.address, width, height, psm, 0, 0);
+    graph_set_bgcolor(255, 0, 255);
+    for (i = 0; i < 180; i++) {
+        qword_t *q = packet->data;
+        float ox = 2048.0f - width / 2.0f;
+        float oy = 2048.0f - height / 2.0f;
+        q = draw_setup_environment(q, 0, &fb, &zb);
+        q = draw_primitive_xyoffset(q, 0, ox, oy);
+        q = draw_disable_tests(q, 0, &zb);
+        q = draw_clear(q, 0, ox, oy, width, height, r, g, b);
+        q = draw_finish(q);
+        dma_wait_fast();
+        dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
+                                q - packet->data, 0, 0);
+        graph_wait_vsync();
+        draw_wait_finish();
+        graph_set_framebuffer_filtered(fb.address, width, psm, 0, 0);
+    }
+    graph_set_bgcolor(0, 0, 0);
+    packet_free(packet);
+}
+
+static void minimal_present_test(void)
+{
+    minimal_variant(640, 512, GS_PSM_32, GS_ZBUF_32, 255, 0, 0);
+    minimal_variant(512, 448, GS_PSM_16, GS_ZBUF_24, 0, 220, 0);
+    graph_vram_clear();
+}
+
 static void boot_stage(const char *stage, int step)
 {
     static packet_t *boot_packet = NULL;
@@ -1632,15 +1895,21 @@ int main(void)
     dma_channel_initialize(DMA_CHANNEL_VIF1, NULL, 0);
     dma_channel_fast_waits(DMA_CHANNEL_VIF1);
 
+    minimal_present_test();
     init_gs();
     boot_stage("GS OK", 1);
+    audio_init_best_effort(); /* beep 440; etapas seguintes sobem */
     boot_stage("TEXTURA", 2);
+    audio_beep(550);
     upload_texture();
     boot_stage("PAD", 3);
+    audio_beep(660);
     init_pad();
     boot_stage("VU1", 4);
+    audio_beep(770);
     vu1_upload_program();
     boot_stage("CENA", 5);
+    audio_beep(880);
     /* CHUNK (6) e AUDIO (7) foram adiados para depois do
      * primeiro frame da cena: ver deferred_done no loop. */
     mge_mesh_make_cube(&cube, 2.0f);
@@ -1693,12 +1962,15 @@ int main(void)
              * arriscados fora do caminho critico, com estagio
              * visivel antes de cada um. */
             boot_stage("CHUNK", 6);
+            audio_beep(990);
             try_load_chunk_file();
             boot_stage("AUDIO", 7);
-            audio_init_best_effort();
+            audio_beep(1100);
             boot_stage("PRONTO", 8);
+            audio_beep(1320);
             deferred_done = 1;
         }
+        audio_pump();
         frame_start = cpu_ticks();
         float dt = ticks_to_ms(frame_start - last_ticks) / 1000.0f;
         qword_t *q;
@@ -1911,11 +2183,7 @@ int main(void)
         }
         mvp = mge_mat4_multiply(&vp, &model);
 
-        clut.address = 0;
-        clut.psm = 0;
-        clut.storage_mode = CLUT_STORAGE_MODE1;
-        clut.start = 0;
-        clut.load_method = CLUT_NO_LOAD;
+        clut = clut_cfg;
 
         /* Pacote A (GIF): ambiente, clear, mundo e chunk. O cubo
          * texturizado entra depois pelo VU1 (ou aqui, no fallback
@@ -1966,6 +2234,7 @@ int main(void)
         if (!vu_ready || !vu_enabled || frame_count <= 60) {
             cpu_draw_mesh(&batch, &cube, &vp, &model, cam_pos);
             vu_used = 0;
+            cpu_frames++;
         }
         q += (batch.count + 1) / 2;
         q = draw_prim_end(q, 3, DRAW_STQ2_REGLIST);
@@ -1984,7 +2253,9 @@ int main(void)
         if (vu_ready && vu_enabled && frame_count > 60) {
             if (vu1_draw_cube(&cube, &mvp, &model, cam_pos)) {
                 vu_used = 1;
+                vu_frames++;
             } else {
+                vu_reject++;
                 q = packet->data;
                 q = draw_setup_environment(q, 0, &frame[current],
                                            &zbuffer);
@@ -2028,7 +2299,7 @@ int main(void)
             sprites.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 256;
             if (sprites.limit > BATCH_MAX_SLOTS) sprites.limit = BATCH_MAX_SLOTS;
 
-            sprite_rect(&sprites, 6, 6, 336, 76, 8, 10, 18);
+            sprite_rect(&sprites, 6, 6, 420, 124, 8, 10, 18);
             snprintf(line, sizeof(line), "FPS %d MS %.1f",
                      (int)(fps + 0.5f), work_ms);
             draw_text(&sprites, 12, 10, 2, 120, 255, 140, line);
@@ -2045,10 +2316,21 @@ int main(void)
                      frustum_draw_count, frustum_cull_count,
                      vehicle_driving ? "CARRO" : "PE");
             draw_text(&sprites, 12, 58, 2, 255, 160, 220, line);
+            snprintf(line, sizeof(line), "VUF %ld CPUF %ld REJ %ld %s",
+                     vu_frames, cpu_frames, vu_reject,
+                     tex_4bpp ? "4BPP" : "RGBA");
+            draw_text(&sprites, 12, 74, 2, 255, 255, 160, line);
+            snprintf(line, sizeof(line), "L%d M%d R%d I%d F%d V%d",
+                     aud_libsd, aud_mod_id, aud_mod_res,
+                     aud_init_ret, aud_fmt_ret, aud_vol_ret);
+            draw_text(&sprites, 12, 90, 2, 255, 180, 180, line);
+            snprintf(line, sizeof(line), "AV%d S%d E%d",
+                     aud_last_avail, aud_sent_total, aud_last_err);
+            draw_text(&sprites, 12, 106, 2, 180, 255, 220, line);
 
             /* Barra de orcamento de frame (layout do nucleo). */
             bar_area.x = 6;
-            bar_area.y = 86;
+            bar_area.y = 134;
             bar_area.w = 336;
             bar_area.h = 8;
             mge_hud_bar_rects(bar_area,

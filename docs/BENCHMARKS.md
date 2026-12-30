@@ -100,3 +100,13 @@ desenha 3 (so oclusao: 90/100 culled); texture_tool gradiente
 | astar 64x64 x200 | 19,28 ms | sem regressao |
 | render queue 1024 cull/sort x200 | 18,20 ms | sem regressao (9 batches) |
 | transform+fog 24 verts x20000 | 14,11 ms | ruido; codigo nao mudou |
+
+## 2026-12-30 — rodada mgtx/audio/auditoria/apresentacao
+
+Arena com validacao completa regrediu p/ 3,33 ms no microbench;
+padding por mascara (potencia de dois) em vez de modulo trouxe
+de volta a 0,54 ms. Demais linhas dentro do ruido registrado
+(astar 19,89 ms, render queue 17,90 ms, stream 11,27 ms,
+mixer 10,67 ms); transform+fog 16,86-18,08 ms com maquina
+carregada (codigo do caminho medido nao mudou de forma
+relevante; clipping novo nao entra nesse bench).

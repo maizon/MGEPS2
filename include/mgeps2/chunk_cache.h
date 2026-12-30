@@ -83,6 +83,7 @@ int mge_chunk_cache_touch(mge_chunk_cache *cache, int cx, int cz, int lod);
  * Fixa/desfixa a entrada (contador: dois pins pedem dois unpins).
  * Entrada fixada nunca evicta. 1 se existia, 0 se nao (unpin de
  * entrada sem pin tambem retorna 1 e nao deixa o contador negativo).
+ * O contador satura em INT_MAX em vez de estourar para negativo.
  */
 int mge_chunk_cache_pin(mge_chunk_cache *cache, int cx, int cz, int lod);
 int mge_chunk_cache_unpin(mge_chunk_cache *cache, int cx, int cz, int lod);
