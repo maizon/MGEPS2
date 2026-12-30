@@ -13,9 +13,15 @@
 Só Python 3 com biblioteca padrão, sem instalar nada:
 
 ```sh
-python3 tools/make_iso.py build/mgeps2.elf mgeps2.iso
+make -f Makefile.ps2   # gera build/mgeps2.elf e build/chunk0.mgck
+python3 tools/make_iso.py build/mgeps2.elf mgeps2.iso \
+  --extra 'AUDSRV.IRX;1=build/audsrv.irx' \
+  --extra 'CHUNK0.MGC;1=build/chunk0.mgck'
 # variante PAL (o padrão é NTSC):
-python3 tools/make_iso.py build/mgeps2.elf mgeps2.iso --vmode PAL
+make -f Makefile.ps2   # gera build/mgeps2.elf e build/chunk0.mgck
+python3 tools/make_iso.py build/mgeps2.elf mgeps2.iso \
+  --extra 'AUDSRV.IRX;1=build/audsrv.irx' \
+  --extra 'CHUNK0.MGC;1=build/chunk0.mgck' --vmode PAL
 ```
 
 - O arquivo de entrada precisa ser um ELF de verdade (a ferramenta
@@ -304,3 +310,18 @@ cena visível com overlay (FPS 30, AUD OK). Se no ARMSX2 ainda der
 preto com esta ISO: apagar ISO antiga dos Downloads, Fast Boot
 ligado, renderer OpenGL ou Automatic, e mandar log novo (o
 tamanho do ELF no log confirma a versão).
+
+## Atualização 2026-12-30 — cena visível no ARMSX2 e chunk do disco
+
+A foto do Maicon (17:28) provou a cena do carrinho no ARMSX2:
+FPS 30, MS 18,0, AUD OK, VU1 executando (VUF 259). O defeito
+da foto (triângulos longos atravessando a tela) era coordenada
+GS fora da tela estourando o cast; corrigido com clipping de
+frustum nos 6 planos em todos os emissores + clamp final.
+A ISO atual leva `AUDSRV.IRX;1` (áudio SPU2 via IOP) e
+`CHUNK0.MGC;1` (chunk `.mgck` real lido no boot da cena,
+overlay `CHK CD`, desenhado e colidindo). Select alterna
+overlay: debug → HUD mínimo (modo foto) → desligado.
+Checklist novo: contagem/GO, checkpoints, motor/batida
+audíveis, cone derrubando, câmera sem atravessar prédio e
+nenhum triângulo atravessando a tela.

@@ -122,3 +122,24 @@ CPU erro maximo x/y 0 px, z 3 contagens em 5.187 vertices;
 streaming longo 540 s/9,12 km sem miss/stall pos-warmup a
 12-24 m/s (penhasco medido 72 m/s, teoria 69,8 m/s); FMV/IPU
 720x480@30 sync exato 60 s sem drop.
+
+## 2026-12-30 — rodada engine (corrida-vitrine/mip/VU0/golden hour)
+
+Host (`make bench`, exit 0): arena 0,52 ms, culling 2,79 ms,
+chunk priority 2,13 ms, stream 11,83 ms, skinning 11,30 ms,
+astar 19,89 ms, mixer 10,40 ms, vehicle 19,42 ms, fmv
+2,59/1,24 ms, render queue 18,02 ms, transform+fog 19,18 ms.
+Sem regressão >5% atribuível a código nas linhas estáveis;
+transform+fog varia com carga da máquina (já registrado).
+
+Alvo local (PCSX2, demo dirigindo): antes da camada visual
+MS típico 17-20 (picos ~29); camada visual inicial regrediu
+p/ FPS 15/MS 33-38; após descarte fora-de-tela sem clipping,
+props/vitrine/parapeito por distância, detalhe 27 m, 1
+recíproco por vértice e fog inline: capturas FPS 30, MS
+22,7-33,1, E (emissão) ~18,7-21,6 conforme carga do host.
+Triângulos/frame estimados pela cena: ~900-1.200 (slots dos
+batches), ou seja ~27-36 mil tri/s a 30 fps na vitrine —
+longe do teto teórico; o gargalo local é emissão CPU no
+emulador, não o GS. No ARMSX2 a versão anterior mediu
+MS 18,0 a FPS 30.

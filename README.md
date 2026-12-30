@@ -14,9 +14,10 @@ que falta está em `docs/CAPACIDADES.md`.
 
 ## Escopo agora: só a engine
 
-Ainda não temos o jogo, então **nada de assets nem conteúdo por enquanto**.
-O trabalho é polir a MGEPS2 até ela ser totalmente capaz, provando cada
-sistema com geometria de teste gerada por código. Jogo e assets vêm depois.
+Não estamos fazendo jogo de carro: o carrinho/cidade são **cena de
+teste e vitrine** da capacidade visual da engine. Assets só com
+licença livre registrada em `docs/ASSETS.md` (hoje: tudo procedural
+próprio). Meta visual da vitrine: nota 8/10 vs comercial PS2.
 
 ## Regra de ouro: sem cópia
 
@@ -25,7 +26,7 @@ chunks, LOD, culling, luz assada, orçamento de memória) e implementa tudo
 do zero, com código, formatos e assets próprios. Nada de código, texto ou
 asset de outro projeto entra aqui.
 
-## Estado atual (rodadas ECC 2026-12-30 — ~48% honesto)
+## Estado atual (rodadas ECC 2026-12-30 — ~73% honesto)
 
 Sistemas com lógica testada no PC (make test, 11 binários de teste C
 + suíte Python da ferramenta) e compilando para o EE do PS2 junto do
@@ -52,9 +53,9 @@ ELF (24 módulos do núcleo + microprograma VU1 + audsrv embutido,
   orçamento SMB de ~2,75 MiB/s, buffer, skip, sincronia) e plano em
   `docs/FMV_CUTSCENES.md`; decodificação é IPU no alvo.
 
-**Honestidade:** ~48% pela tabela de `docs/PARIDADE_100.md`. Lógica no
-PC vale metade; a outra metade só entra rodando no PCSX2/PS2 real —
-prova que ainda falta e destrava o caminho aos 90%.
+**Honestidade:** ~73% pela tabela de `docs/PARIDADE_100.md`, com cena
+provada no PCSX2 local e no ARMSX2. Nota visual nossa ~6/10 (meta 8).
+90% exige PS2 real via SMB e confirmações de pad/áudio/save.
 
 ## Testar no PC
 

@@ -1,10 +1,10 @@
 # Build para o PS2 (EE). Requer PS2DEV/PS2SDK no ambiente.
 EE_BIN = build/mgeps2.elf
-EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/ee_chunk_cache.o build/ee_texquant.o build/ee_visgrid.o build/ee_mgtx.o build/ee_vu1_ref.o build/ee_clip.o build/ee_cmdlist.o build/ee_fmv_ipu.o build/vu1_transform.o build/audsrv_irx.o
+EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/ee_chunk_cache.o build/ee_texquant.o build/ee_visgrid.o build/ee_mgtx.o build/ee_vu1_ref.o build/ee_clip.o build/ee_cmdlist.o build/ee_fmv_ipu.o build/ee_race.o build/vu1_transform.o build/audsrv_irx.o
 EE_LIBS = -ldraw -lgraph -lpacket -lpacket2 -ldma -lpad -lmc -laudsrv -lm
 EE_INCS += -Iinclude
 
-all: $(EE_BIN)
+all: $(EE_BIN) build/chunk0.mgck
 
 build/ps2_main.o: src/platform/ps2/main.c
 	mkdir -p build
@@ -37,3 +37,9 @@ build/audsrv_irx.o: build/audsrv.irx
 
 include $(PS2SDK)/samples/Makefile.pref
 include $(PS2SDK)/samples/Makefile.eeglobal
+
+# Chunk real da cena (monumento proprio): OBJ -> .mgck, vai na ISO
+# como CHUNK0.MGC;1 e o ELF le de cdrom0: no boot da cena.
+build/chunk0.mgck: assets/chunk0.obj tools/chunk_tool.py
+	mkdir -p build
+	python3 tools/chunk_tool.py --obj assets/chunk0.obj --cx 0 --cz -2 $@

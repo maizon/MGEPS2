@@ -1,53 +1,44 @@
-# MGEPS2 — capacidades alvo
+# MGEPS2 — capacidades (estado honesto 2026-12-30, ~73%)
 
-Meta: **totalmente capaz** como uma engine homebrew de mundo aberto de PS2
-**e um pouco mais**, sem copiar código nem asset de ninguém.
+Meta: **totalmente capaz** como engine homebrew de mundo aberto
+de PS2 **e um pouco mais**, sem copiar código nem asset de
+ninguém. A cena do carrinho/cidade é **vitrine de teste da
+engine**, não jogo final. Percentual e regra de prova em
+`docs/PARIDADE_100.md`; assets e licenças em `docs/ASSETS.md`.
 
-Legenda: ✅ feito · 🔨 em construção · ⏳ planejado
+Legenda: ✅ provado · 🔨 existe, prova parcial · ⏳ planejado
 
-## Núcleo
-- ✅ Arena allocator com teto e estatísticas
-- ✅ Matemática 3D + frustum culling
-- ✅ Grade de chunks + seleção de LOD
-- ✅ Fila de streaming com prioridade e deduplicação
-- ⏳ Sistema de entidades/componentes enxuto
-- ⏳ Profiler na tela (tempo de frame, VRAM, fila de streaming) ← extra
+## Núcleo (testado no PC, `make test` verde)
+- ✅ Arena, matemática 3D, câmera/frustum, clipping genérico
+- ✅ Chunks/LOD, streaming com prioridade, cache LRU + prefetch
+- ✅ Colisão AABB/esfera/raio, personagem, veículo arcade
+- ✅ Animação quaternion/blend/skinning, IA A*, VM de missões
+- ✅ Mixer de áudio, save com checksum, HUD/radar, corrida
+  (checkpoints/volta) como sistema reutilizável
+- ✅ Ferramentas: chunk_tool (OBJ→.mgck, --budget/--report),
+  texture_tool (.mgtx 4bpp/8bpp), make_iso.py
 
-## Plataforma PS2
-- ⏳ Vídeo GS (NTSC/PAL, 4:3 e 16:9)
-- ⏳ Renderer VU1 + DMA (batches prontos, sem conversão por frame)
-- ⏳ Controle DualShock (analógico, vibração)
-- ⏳ Áudio SPU2: efeitos + música/voz em streaming
-- ⏳ Save no memory card
-- ⏳ Leitura via disco, USB, SMB e HDD (OPL)
-
-## Gráficos
-- ⏳ Texturas paletizadas 4/8 bpp com cache de VRAM
-- ⏳ Mipmap seletivo nos materiais que tremem ao longe ← extra
-- ⏳ Luz e sombra assadas + ciclo dia/noite
-- ⏳ Fog, céu, nuvens, chuva e efeitos de tela (glow, blend)
-- ⏳ Partículas (fumaça, faísca, poeira, água)
-- ⏳ LOD com transição suave e distância ajustável
-- ⏳ Perfis de qualidade por mídia: USB / SMB / HDD ← extra
-
-## Mundo e gameplay
-- ⏳ Streaming preditivo por direção e velocidade
-- ⏳ Colisão de mundo separada da malha visual
-- ⏳ Personagem em terceira pessoa com animação por ossos
-- ⏳ Pedestres/IA simples e tráfego
-- ⏳ Veículos com física arcade, dano visual e faróis
-- ⏳ Interiores carregados sob demanda
-- ⏳ Missões por script de dados (sem recompilar a engine)
-- ⏳ HUD, radar/mapa, menus e pausa
-
-## Ferramentas (PC)
-- ⏳ Conversor de assets original (modelos, texturas, colisão, áudio)
-- ⏳ Relatório de orçamento: RAM/VRAM/tempo estimado por chunk ← extra
-- ⏳ Validador de mundo (buracos, chunk pesado demais, textura estourada)
-- ⏳ Build de ISO pronta para OPL/PCSX2
+## Plataforma PS2 (ELF provado no PCSX2 local e ARMSX2)
+- ✅ GS double buffer 640x448, DMA GIF/VIF1, fog, céu
+- ✅ VU1 microprograma próprio (fallback CPU), VU0 macromode
+  (COP2) em distâncias com contador no overlay
+- ✅ Materiais por textura + mipmapping seletivo (fachada
+  4bpp, asfalto, grama; níveis 32/16/8, bias de LOD)
+- ✅ Luz golden hour: tint quente/frio por face, sombra
+  assada longa, oclusão na base, bloom falso
+- ✅ Partículas (drift), props densos perto da câmera,
+  faixas de pedestre, placas, postes com piscina de luz
+- ✅ Áudio SPU2 via audsrv do disco: beeps, motor por RPM,
+  batida (audibilidade nova a confirmar no ARMSX2)
+- ✅ Chunk `.mgck` real lido do disco, desenhado e colidindo
+- ✅ Câmera chase anti-prédio, HUD debug/mínimo/off (Select)
+- 🔨 Pad DualShock (código ligado; dirigir manual a confirmar)
+- 🔨 Save no memory card (melhor esforço, sem prova)
+- ⏳ Streaming contínuo via SMB no PS2 real, interiores,
+  tráfego/polícia, FMV decodificando no IPU, 16:9
 
 ## Honestidade de estado
-
-Hoje a MGEPS2 é o **núcleo v0.1 testado no PC**. "Totalmente capaz" é a
-meta escrita acima, fase a fase no `ROADMAP.md` — não uma promessa de que
-já roda um mundo aberto. Cada item só vira ✅ com teste rodando.
+Nota visual nossa da vitrine: **~6/10** vs comercial PS2
+(meta 8, quem julga é o Maicon pelo print). 90% de paridade
+exige prova no PS2 real via SMB e as confirmações acima.
+Só branch `main`.
