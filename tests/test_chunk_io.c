@@ -257,6 +257,18 @@ static void test_media_profiles_ordered(void)
     assert(smb->frame_budget_bytes * 60u <= smb->bytes_per_second);
     assert(hdd->frame_budget_bytes * 60u <= hdd->bytes_per_second);
 
+    /*
+     * SMB honesto (caminho real do dono): 2,75 MiB/s sustentados,
+     * raio de detalhe de 110 m e 32 KiB por frame. Chunk a 60 Hz usa
+     * 1,875 MiB/s e sobra margem para audio/FMV e variacao da rede.
+     */
+    assert(smb->bytes_per_second == 11u * 1024u * 1024u / 4u);
+    assert(smb->bytes_per_second >= 5u * 1024u * 1024u / 2u);
+    assert(smb->bytes_per_second <= 3u * 1024u * 1024u);
+    assert(smb->detail_radius_m == 110.0f);
+    assert(smb->frame_budget_bytes == 32u * 1024u);
+    assert(smb->frame_budget_bytes * 60u < smb->bytes_per_second);
+
     assert(mge_media_profile_get((mge_media_kind)99) == NULL);
     assert(mge_media_estimated_seconds(hdd, hdd->bytes_per_second) == 1.0f);
     assert(mge_media_estimated_seconds(usb, usb->bytes_per_second * 2u) ==
@@ -308,9 +320,10 @@ static void test_read_simulator(void)
     assert(job.ticks_elapsed == expected_ticks);
     assert(job.bytes_read == total);
 
-    /* Cancelamento congela o job. */
+    /* Cancelamento congela o job. SMB le 32 KiB por tick. */
     assert(mge_chunk_read_start(&job, MGE_MEDIA_SMB, 0, 0, 500000u) == 1);
     assert(mge_chunk_read_tick(&job) == MGE_CHUNK_READ_READING);
+    assert(job.bytes_read == 32u * 1024u);
     mge_chunk_read_cancel(&job);
     assert(job.state == MGE_CHUNK_READ_CANCELLED);
     assert(mge_chunk_read_tick(&job) == MGE_CHUNK_READ_CANCELLED);

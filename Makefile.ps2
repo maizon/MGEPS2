@@ -1,7 +1,7 @@
 # Build para o PS2 (EE). Requer PS2DEV/PS2SDK no ambiente.
 EE_BIN = build/mgeps2.elf
-EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o
-EE_LIBS = -ldraw -lgraph -lpacket -ldma -lpad -lmc -lm
+EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/vu1_transform.o build/audsrv_irx.o
+EE_LIBS = -ldraw -lgraph -lpacket -lpacket2 -ldma -lpad -lmc -laudsrv -lm
 EE_INCS += -Iinclude
 
 all: $(EE_BIN)
@@ -14,14 +14,26 @@ build/ee_%.o: src/%.c
 	mkdir -p build
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
-# Microprograma VU1 proprio: prova de montagem com dvp-as.
-# Ainda nao ligado ao ELF (execucao so prova no PCSX2/PS2 real).
-vu1-check: build/vu1_transform.o
-	@echo "VU1 montou: build/vu1_transform.o"
-
+# Microprograma VU1 proprio: montado com dvp-as e LIGADO ao ELF.
+# O main.c faz upload via VIF1 (packet2_vif_add_micro_program) no
+# boot e desenha o cubo pelo VU1, com fallback CPU. Execucao so
+# conta como prova rodando no PCSX2/PS2 real.
 build/vu1_transform.o: src/platform/ps2/vu1_transform.vsm
 	mkdir -p build
 	$(PS2DEV)/dvp/bin/dvp-as $< -o $@
+
+vu1-check: build/vu1_transform.o
+	@echo "VU1 montou e esta ligado ao ELF: build/vu1_transform.o"
+
+# audsrv.irx do PS2SDK embutido no ELF (via SMB/OPL nao existe
+# host: para carregar de fora). O main.c sobe o modulo da memoria
+# com SifExecModuleBuffer; se falhar, o programa segue sem audio.
+build/audsrv.irx:
+	mkdir -p build
+	cp $(PS2SDK)/iop/irx/audsrv.irx $@
+
+build/audsrv_irx.o: build/audsrv.irx
+	cd build && $(EE_LD) -r -b binary audsrv.irx -o audsrv_irx.o
 
 include $(PS2SDK)/samples/Makefile.pref
 include $(PS2SDK)/samples/Makefile.eeglobal

@@ -1,9 +1,28 @@
-; MGEPS2 - microprograma VU1 proprio: transforma um vertice pela
-; matriz view-projection. Protocolo de memoria VU (quadwords):
-;   0..3 = colunas da matriz VP, 4 = vertice (x,y,z,1), 5 = saida clip.
-; Estado: monta com dvp-as (make -f Makefile.ps2 vu1-check), mas ainda
-; NAO esta ligado ao ELF: execucao so conta como prova rodando no
-; PCSX2/PS2 real, e isso o Maicon ainda vai validar.
+; MGEPS2 - microprograma VU1 proprio (escrito do zero para a engine).
+; Transforma um lote de vertices pela matriz MVP, faz a divisao
+; perspectiva, mapeia para a tela e dispara o pacote GIF (XGKICK)
+; direto para o GS. Nenhum codigo de sample/terceiro: so a ISA do VU.
+;
+; Protocolo da memoria de dados do VU1 (quadwords, 16 bytes cada):
+;   0..3  colunas da matriz MVP (column-major, igual ao nucleo C)
+;   4     escala de tela (sx, sy, sz, 0)
+;   5     deslocamento de tela (ox, oy, oz, contagem de vertices)
+;         a contagem vai nos bits inteiros do componente w
+;   6     GIFtag (packed: ST, RGBAQ, XYZ2 por vertice)
+;   7..   por vertice: [STQ] [RGBAQ] [posicao xyzw -> vira XYZ2]
+;         STQ e RGBAQ ja vem prontos do EE e nao sao tocados;
+;         a posicao e sobrescrita no lugar pelo XYZ2 final
+;         (x*16, y*16, z de 24 bits, w=0 sem bit ADC).
+;
+; Convencao de tela (igual ao caminho CPU do main.c):
+;   x_tela = 2048 + ndc.x * 256      y_tela = 2048 - ndc.y * 224
+;   z_gs   = 8388608 - ndc.z * 8388608   (maior = mais perto)
+; O EE garante w > 0 em todos os vertices antes de chamar (senao
+; usa o fallback CPU naquele frame): aqui nao ha clipping.
+;
+; Estado honesto: monta com dvp-as e e ligado ao ELF pelo main.c
+; (upload via VIF1 no boot). Execucao so conta como prova rodando
+; no PCSX2/PS2 real, validacao do Maicon via SMB.
 
 	.vu
 	.align 4
@@ -15,11 +34,49 @@ mge_vu1_transform_start:
 	NOP		lq	VF03, 2(VI00)
 	NOP		lq	VF04, 3(VI00)
 	NOP		lq	VF05, 4(VI00)
-	mulax.xyzw	ACC, VF01, VF05x	NOP
-	madday.xyzw	ACC, VF02, VF05y	NOP
-	maddaz.xyzw	ACC, VF03, VF05z	NOP
-	maddw.xyzw	VF06, VF04, VF05w	NOP
-	NOP		sq	VF06, 5(VI00)
+	NOP		lq	VF06, 5(VI00)
+	NOP		NOP
+	NOP		NOP
+	NOP		mtir	VI02, VF06w
+	NOP		iaddiu	VI01, VI00, 7
+	NOP		iaddiu	VI03, VI00, 6
+mge_vu1_loop:
+	NOP		lq	VF07, 2(VI01)
+	NOP		NOP
+	NOP		NOP
+	NOP		NOP
+	mulax.xyzw	ACC, VF01, VF07x	NOP
+	madday.xyzw	ACC, VF02, VF07y	NOP
+	maddaz.xyzw	ACC, VF03, VF07z	NOP
+	maddw.xyzw	VF08, VF04, VF07w	NOP
+	NOP		div	Q, VF00w, VF08w
+	NOP		waitq
+	mulq.xyz	VF09, VF08, Q		NOP
+	NOP		NOP
+	NOP		NOP
+	NOP		NOP
+	mul.xyz		VF09, VF09, VF05	NOP
+	NOP		NOP
+	NOP		NOP
+	NOP		NOP
+	add.xyz		VF09, VF09, VF06	NOP
+	NOP		NOP
+	NOP		NOP
+	NOP		NOP
+	ftoi4.xy	VF10, VF09		NOP
+	ftoi0.z		VF10, VF09		NOP
+	sub.w		VF10, VF00, VF00	NOP
+	NOP		NOP
+	NOP		NOP
+	NOP		NOP
+	NOP		sq	VF10, 2(VI01)
+	NOP		iaddiu	VI01, VI01, 3
+	NOP		iaddi	VI02, VI02, -1
+	NOP		ibgtz	VI02, mge_vu1_loop
+	NOP		NOP
+	NOP		NOP
+	NOP		NOP
+	NOP		xgkick	VI03
 	NOP[E]		NOP
 	NOP		NOP
 mge_vu1_transform_end:

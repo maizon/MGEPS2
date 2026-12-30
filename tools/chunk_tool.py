@@ -51,7 +51,7 @@ VRAM_TOTAL = 4 * 1024 * 1024
 # Mesmos perfis de midia do C (src/chunk_io.c): nome, bytes/s, raio, orcamento/frame.
 MEDIA_PROFILES = [
     ("USB", 750 * 1024, 90.0, 8 * 1024),
-    ("SMB", 5 * 1024 * 1024, 160.0, 48 * 1024),
+    ("SMB", 11 * 1024 * 1024 // 4, 110.0, 32 * 1024),
     ("HDD", 18 * 1024 * 1024, 260.0, 128 * 1024),
 ]
 

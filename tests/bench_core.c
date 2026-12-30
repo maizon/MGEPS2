@@ -7,6 +7,8 @@
 #include "mgeps2/ai.h"
 #include "mgeps2/animation.h"
 #include "mgeps2/audio.h"
+#include "mgeps2/chunk_io.h"
+#include "mgeps2/fmv.h"
 #include "mgeps2/stream.h"
 #include "mgeps2/vehicle.h"
 
@@ -169,6 +171,42 @@ int main(void)
         }
         sink += vehicle.position.x;
         printf("vehicle step x%d: %.2f ms\n", iterations, now_ms() - start);
+    }
+
+    /* FMV: selecao de faixa na escada padrao dentro do orcamento SMB. */
+    {
+        mge_fmv_track tracks[5];
+        const mge_media_profile *smb = mge_media_profile_get(MGE_MEDIA_SMB);
+        int chosen = 0;
+        for (i = 0; i < mge_fmv_default_track_count(); i++) {
+            tracks[i] = *mge_fmv_default_track(i);
+        }
+        start = now_ms();
+        for (i = 0; i < iterations; i++) {
+            chosen += mge_fmv_select_track(
+                tracks, mge_fmv_default_track_count(),
+                smb->bytes_per_second, MGE_FMV_DEFAULT_MARGIN_PERMILLE);
+        }
+        sink += (float)chosen;
+        printf("fmv select track x%d: %.2f ms\n", iterations,
+               now_ms() - start);
+    }
+
+    /* FMV: avanco do relogio de apresentacao (16 ms por passo). */
+    {
+        mge_fmv_player player;
+        mge_fmv_open(&player, mge_fmv_default_track(0), 0, 3600000u,
+                     64u * 1024u * 1024u, 1);
+        mge_fmv_feed(&player, 64u * 1024u * 1024u);
+        mge_fmv_mark_end_of_stream(&player); /* relogio anda sem travar */
+        mge_fmv_play(&player);
+        start = now_ms();
+        for (i = 0; i < iterations; i++) {
+            mge_fmv_update(&player, 16u);
+        }
+        sink += (float)mge_fmv_position_ms(&player);
+        printf("fmv clock update x%d: %.2f ms\n", iterations,
+               now_ms() - start);
     }
 
     printf("sink=%f\n", (double)sink);

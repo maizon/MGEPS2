@@ -27,3 +27,21 @@ até explicar ou corrigir (ver `GARANTIA_ECC.md`).
 | astar 64x64 x200 | 954,69 -> **19,83 ms** | heap binário: ~48x mais rápido |
 | mixer 8 canais 1s x20 | ~11 ms | novo |
 | vehicle step x200000 | ~20 ms | novo |
+
+## 2026-12-30 — rodada VU1/FMV/fx (perfil SMB honesto)
+
+| Teste | Resultado | Nota |
+| --- | --- | --- |
+| arena alloc x200000 | 0,56–0,62 ms | ruído, sem regressão de código |
+| culling x200000 | 2,59–2,63 ms | sem regressão |
+| chunk priority x200000 | 2,14–2,18 ms | sem regressão |
+| stream fill/drain x1562 | 11,38 ms | sem regressão |
+| skinning 10000 verts x20 | 10,08–11,88 ms | variação de máquina entre execuções |
+| astar 64x64 x200 | 19,15–21,45 ms | variação de máquina; código não mudou |
+| mixer 8 canais 1s x20 | 10,69–11,67 ms | variação de máquina |
+| vehicle step x200000 | 19,46–19,61 ms | sem regressão |
+| fmv select track x200000 | 2,63–2,67 ms | novo |
+| fmv clock update x200000 | 1,25–1,27 ms | novo |
+
+Nenhum caminho quente mudou nesta rodada (só constantes do perfil SMB
+e módulos novos); as variações acima são ruído de medição no PC.

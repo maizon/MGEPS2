@@ -1,17 +1,19 @@
 CC ?= gcc
 CFLAGS ?= -std=c99 -Wall -Wextra -Werror -O2 -Iinclude
 
-CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/collision.c src/render_queue.c src/vram.c src/input.c src/profiler.c src/entity.c src/mesh.c src/chunk_io.c src/animation.c src/vehicle.c src/audio.c src/save.c src/ai.c src/script.c src/hud.c src/character.c
+CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/collision.c src/render_queue.c src/vram.c src/input.c src/profiler.c src/entity.c src/mesh.c src/chunk_io.c src/animation.c src/vehicle.c src/audio.c src/save.c src/ai.c src/script.c src/hud.c src/character.c src/fmv.c src/fx.c
 
 .PHONY: test bench clean ps2-check
 
-test: build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world
+test: build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx
 	./build/test_core
 	./build/test_systems
 	./build/test_chunk_io
 	./build/test_anim_vehicle
 	./build/test_gameplay
 	./build/test_world
+	./build/test_fmv
+	./build/test_fx
 	python3 tools/chunk_tool.py /tmp/mgeps2_chunk_teste.bin > /dev/null
 	python3 tools/chunk_tool.py --check /tmp/mgeps2_chunk_teste.bin > /dev/null
 	./build/test_chunk_io /tmp/mgeps2_chunk_teste.bin
@@ -59,3 +61,11 @@ build/bench_core: tests/bench_core.c $(CORE_SRC)
 build/test_world: tests/test_world.c $(CORE_SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) tests/test_world.c $(CORE_SRC) -lm -o $@
+
+build/test_fmv: tests/test_fmv.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_fmv.c $(CORE_SRC) -lm -o $@
+
+build/test_fx: tests/test_fx.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_fx.c $(CORE_SRC) -lm -o $@
