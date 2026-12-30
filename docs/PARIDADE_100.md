@@ -116,3 +116,17 @@ Renderer 17,0→17,5; **total honesto ~73,5%**. Ainda NÃO
 provado: nota 8, dirigir manual/sons novos no ARMSX2,
 streaming contínuo de chunk do disco no alvo, save, PS2
 real. 90% continua exigindo essas provas.
+
+Atualização 2026-12-30 (subida visual pós-7): nuvens com
+volume (cupulas escalonadas + base sombreada quente), copa de
+arvore com cachos menores irregulares e galhos, traseira do
+carro-vitrine detalhada (para-choque, difusor, escapamentos
+duplos, barra de lanterna, placa com moldura, endplates do
+aerofolio) e gate de checkpoint integrado (teal/branco
+segmentado, postes finos, marcador de chao discreto). Provado
+local no PCSX2 com prints HUD minimo (FPS 24, MS 27,4 sob
+carga da maquina do agente; demo completa sem voltar ao
+browser). Nota visual honesta nossa: **~7,2/10** (era ~7; meta
+8, quem julga e o Maicon). Total mantido **~73,5%** — polimento
+visual nao infla capacidade. Ainda NAO provado: nota 8,
+streaming continuo do disco, editor de mapa, save, PS2 real.

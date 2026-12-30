@@ -2241,10 +2241,45 @@ static void emit_vehicle(batch_t *batch, batch_t *batch_env,
         tri[2]=eva(c[3].x,c[3].y,c[3].z,255,226,160,0);
         batch_triangle(batch_alpha, vp, cam_pos, tri);
     }
+    /* Traseira detalhada: para-choque escuro, difusor com
+     * aletas, escapamentos duplos cromados, barra de lanterna
+     * ligando os farois traseiros e placa com moldura. */
+    emit_oriented_box(batch, vp, cam_pos,
+        mge_vec3_add(mge_vec3_make(base.x, 0.34f, base.z),
+                     mge_vec3_scale(back, 2.0f)),
+        right, up, back, 0.96f, 0.20f, 0.10f, 34, 34, 40);
+    for (sx = -1; sx <= 1; sx += 2) {
+        emit_oriented_box(batch, vp, cam_pos,
+            mge_vec3_add(
+                mge_vec3_add(mge_vec3_make(base.x, 0.22f, base.z),
+                             mge_vec3_scale(right, sx * 0.55f)),
+                mge_vec3_scale(back, 2.12f)),
+            right, up, back, 0.11f, 0.09f, 0.16f, 196, 200, 208);
+        emit_oriented_box(batch, vp, cam_pos,
+            mge_vec3_add(
+                mge_vec3_add(mge_vec3_make(base.x, 0.22f, base.z),
+                             mge_vec3_scale(right, sx * 0.55f)),
+                mge_vec3_scale(back, 2.20f)),
+            right, up, back, 0.08f, 0.06f, 0.05f, 18, 18, 20);
+        emit_oriented_box(batch, vp, cam_pos,
+            mge_vec3_add(
+                mge_vec3_add(mge_vec3_make(base.x, 1.02f, base.z),
+                             mge_vec3_scale(right, sx * 0.97f)),
+                mge_vec3_scale(back, 1.95f)),
+            right, up, back, 0.03f, 0.14f, 0.34f, 226, 58, 48);
+    }
+    emit_oriented_box(batch, vp, cam_pos,
+        mge_vec3_add(mge_vec3_make(base.x, 0.66f, base.z),
+                     mge_vec3_scale(back, 2.03f)),
+        right, up, back, 0.62f, 0.07f, 0.03f, 200, 36, 36);
     emit_oriented_box(batch, vp, cam_pos,
         mge_vec3_add(mge_vec3_make(base.x, 0.52f, base.z),
-                     mge_vec3_scale(back, 2.02f)),
-        right, up, back, 0.34f, 0.13f, 0.04f, 238, 238, 232);
+                     mge_vec3_scale(back, 2.06f)),
+        right, up, back, 0.38f, 0.16f, 0.03f, 44, 48, 58);
+    emit_oriented_box(batch, vp, cam_pos,
+        mge_vec3_add(mge_vec3_make(base.x, 0.52f, base.z),
+                     mge_vec3_scale(back, 2.08f)),
+        right, up, back, 0.34f, 0.13f, 0.03f, 238, 238, 232);
     /* Farois e lanternas. */
     for (sx = -1; sx <= 1; sx += 2) {
         mge_vec3 lamp = mge_vec3_add(
@@ -2651,9 +2686,11 @@ static void emit_checkpoint_gate(batch_t *batch, const mge_mat4 *vp,
     float dz = cz - mge_race_checkpoint_xz[prev][1];
     float len = sqrtf(dx * dx + dz * dz);
     mge_vec3 dir, right, up;
-    float pulse = 0.5f + 0.5f * sinf(elapsed * 6.0f);
-    unsigned char r = (unsigned char)(180 + 75 * pulse);
-    unsigned char g = (unsigned char)(220 - 60 * pulse);
+    float pulse = 0.5f + 0.5f * sinf(elapsed * 3.0f);
+    /* Teal suave pulsante: integrado a cena golden hour,
+     * sem o amarelo-verde gritante anterior. */
+    unsigned char r = (unsigned char)(52 + 30 * pulse);
+    unsigned char g = (unsigned char)(188 + 40 * pulse);
     int side;
     if (len < 0.001f) {
         return;
@@ -2669,21 +2706,36 @@ static void emit_checkpoint_gate(batch_t *batch, const mge_mat4 *vp,
                                       2.5f,
                                       cz + right.z * side * 4.5f);
         emit_oriented_box(batch, vp, cam_pos, post, right, up, dir,
-                          0.30f, 2.5f, 0.30f, r, g, 40);
+                          0.16f, 2.5f, 0.16f, 238, 240, 242);
     }
-    emit_oriented_box(batch, vp, cam_pos,
-                      mge_vec3_make(cx, 5.2f, cz), right, up, dir,
-                      4.8f, 0.35f, 0.35f, r, g, 40);
+    /* Trave segmentada teal/branco (banner de largada). */
+    {
+        int seg;
+        for (seg = -4; seg <= 4; seg++) {
+            mge_vec3 c = mge_vec3_make(
+                cx + right.x * (float)seg * 1.05f, 5.15f,
+                cz + right.z * (float)seg * 1.05f);
+            if (seg & 1) {
+                emit_oriented_box(batch, vp, cam_pos, c, right, up,
+                                  dir, 0.52f, 0.30f, 0.10f,
+                                  238, 240, 242);
+            } else {
+                emit_oriented_box(batch, vp, cam_pos, c, right, up,
+                                  dir, 0.52f, 0.30f, 0.10f,
+                                  r, g, 196);
+            }
+        }
+    }
     /* Quadrado marcador no chao (raio do checkpoint). */
     for (side = -1; side <= 1; side += 2) {
         emit_oriented_box(batch, vp, cam_pos,
             mge_vec3_make(cx + dir.x * side * 6.0f, 0.07f,
                           cz + dir.z * side * 6.0f),
-            right, up, dir, 6.0f, 0.07f, 0.28f, r, g, 40);
+            right, up, dir, 6.0f, 0.05f, 0.16f, r, g, 196);
         emit_oriented_box(batch, vp, cam_pos,
             mge_vec3_make(cx + right.x * side * 6.0f, 0.07f,
                           cz + right.z * side * 6.0f),
-            right, up, dir, 0.28f, 0.07f, 6.0f, r, g, 40);
+            right, up, dir, 0.16f, 0.05f, 6.0f, r, g, 196);
     }
 }
 
@@ -2864,6 +2916,25 @@ static void emit_props(batch_t *batch, batch_t *batch_alpha,
                 emit_oriented_box(batch, vp, cam_pos,
                     mge_vec3_make(x, 4.5f, z),
                     ax, up, az, 0.58f, 0.52f, 0.58f, 110, 168, 80);
+                /* Cachos menores deslocados: silhueta irregular
+                 * (alpha-test procedural por geometria), galhos
+                 * ligando tronco a copa. */
+                emit_oriented_box(batch, vp, cam_pos,
+                    mge_vec3_make(x - 1.15f, 3.6f, z - 0.4f),
+                    diag2, up, diag1, 0.52f, 0.46f, 0.52f,
+                    64, 132, 60);
+                emit_oriented_box(batch, vp, cam_pos,
+                    mge_vec3_make(x + 1.05f, 4.15f, z + 0.45f),
+                    diag1, up, diag2, 0.46f, 0.42f, 0.46f,
+                    88, 152, 72);
+                emit_oriented_box(batch, vp, cam_pos,
+                    mge_vec3_make(x - 0.35f, 2.2f, z + 0.15f),
+                    diag1, up, diag2, 0.09f, 0.75f, 0.09f,
+                    88, 64, 44);
+                emit_oriented_box(batch, vp, cam_pos,
+                    mge_vec3_make(x + 0.35f, 2.35f, z - 0.15f),
+                    diag2, up, diag1, 0.09f, 0.8f, 0.09f,
+                    88, 64, 44);
                 /* Sombra suave da copa no chao. */
                 emit_contact_shadow(batch_alpha, vp, cam_pos, x, z,
                                     ax, az, 1.85f, 1.85f, 78);
@@ -4350,11 +4421,21 @@ int main(void)
                     float cx = fmodf((float)c * 173.0f +
                                      elapsed * 4.0f, 760.0f) - 60.0f;
                     float cy = 30.0f + (float)(c % 3) * 34.0f;
-                    sky_rect_a(&sky, cx, cy, 92, 16, 250, 214, 190, 58);
-                    sky_rect_a(&sky, cx + 18, cy - 9, 54, 14,
-                               255, 232, 205, 72);
-                    sky_rect_a(&sky, cx + 8, cy + 12, 70, 8,
-                               238, 196, 172, 44);
+                    /* Nuvem com volume: base sombreada quente,
+                     * corpo e cupulas escalonadas (sem retangulo
+                     * chapado unico). */
+                    sky_rect_a(&sky, cx + 6, cy + 13, 84, 7,
+                               232, 188, 168, 40);
+                    sky_rect_a(&sky, cx, cy + 4, 96, 12,
+                               250, 218, 196, 52);
+                    sky_rect_a(&sky, cx + 12, cy - 4, 62, 12,
+                               255, 234, 210, 62);
+                    sky_rect_a(&sky, cx + 26, cy - 12, 38, 11,
+                               255, 242, 222, 68);
+                    sky_rect_a(&sky, cx + 58, cy - 7, 30, 9,
+                               253, 238, 216, 56);
+                    sky_rect_a(&sky, cx + 18, cy - 17, 20, 7,
+                               255, 246, 230, 60);
                 }
             }
             q += (sky.count + 1) / 2;
