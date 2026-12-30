@@ -1,12 +1,17 @@
 CC ?= gcc
 CFLAGS ?= -std=c99 -Wall -Wextra -Werror -O2 -Iinclude
 
-CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c
+CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/collision.c src/render_queue.c src/vram.c src/input.c src/profiler.c src/entity.c
 
 .PHONY: test bench clean ps2-check
 
-test: build/test_core
+test: build/test_core build/test_systems
 	./build/test_core
+	./build/test_systems
+
+build/test_systems: tests/test_systems.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_systems.c $(CORE_SRC) -lm -o $@
 
 build/test_core: tests/test_core.c $(CORE_SRC)
 	mkdir -p build
