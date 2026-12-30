@@ -168,3 +168,26 @@ atribuivel, build EE limpo. Renderer 17,5->18,5, streaming
 Nota visual nossa **~7,4/10** (meta 8, Maicon julga).
 Ainda NAO provado: VU% no ARMSX2/PS2 real, nota 8, save no
 alvo, chunks residentes desenhando, pos 160x112, arena VRAM.
+
+## Recuperação faixas pretas/bege (2026-12-30 noite)
+
+Causas provadas por print PCSX2 local: (1) fachada/asfalto no
+mesmo endereço VRAM (allocator PSMT4/8 avança 0) — reserva CT32 +
+fachada por último; (2) ZMSK do alpha vazando para o frame
+seguinte (céu não limpava Z, buracos bege temporais) — ZBUF
+explícito mask=0 no passe do céu, céu z=0 com testes desligados
+limpa profundidade, ALPHA explícito normal/aditivo + ZMSK no
+alpha/glow; (3) triângulo cruzando borda deformado pelo clamp
+VU1 — pré-cheque EE 1,15cw cai no clipping CPU Sutherland, ADC
+removido; (4) chão/rua grandes no VU1 ficavam pretos longe —
+chão/rua pelo CPU (poucos triângulos), VU1 segue prédios/flat/
+env (VU ~1120-1460/frame nos prints); (5) cubo/torre de teste e
+residente duplicando procedural bege fora da cena (colisão
+residente ativa, desenho aguarda material por triângulo);
+veículo emitido primeiro (reserva de batch), coletores maiores,
+near 0,3, alturas rua 0,08/calcada 0,04/sombra 0,09/faixa 0,10/
+meio-fio 0,11, grama orgânica sem placas, FOV 57, P95 no HUD.
+Print supreme10-t24: carro vermelho real, sem bege, sem faixa
+preta, faixa amarela visível, FPS15 MS30,9 P95 46,8 VU1346 no
+PCSX2 local sob carga do host (não prova 30fps no alvo).
+Percentual mantido ~76,5% e nota ~7,4 até prova ARMSX2/PS2 real.
