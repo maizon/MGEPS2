@@ -13,9 +13,9 @@
 ; 11 luz base rgb + 0.5     12 hemi rgb + 0.42
 ; 13 difusa rgb + 0.7246    14 fill rgb + 1
 ; 15 tint rgb + 128         16 GIFtag packed ST/RGBAQ/XYZ2
-; 17.. por vertice (4 qwords): pos+u, normal+v, cor+code,
-;      u/v/code/1. code=128 sem shade; >128 shade com AO=(code-128)/127.
-; Saida em 512: GIFtag + STQ/RGBAQ/XYZ2 por vertice (max 120).
+; 17.. por vertice (3 qwords, 48B): pos+u, normal+v, cor+code.
+; code=128 sem shade; >128 shade com AO=(code-128)/127.
+; Saida em 512: GIFtag + STQ/RGBAQ/XYZ2 por vertice (max 165).
 
 	.vu
 	.align 4
@@ -70,7 +70,6 @@ mge_vu1_vert:
 	NOP	lq	VF17, 0(VI01)
 	NOP	lq	VF18, 1(VI01)
 	NOP	lq	VF19, 2(VI01)
-	NOP	lq	VF20, 3(VI01)
 	NOP	NOP
 	NOP	NOP
 ; transformacao clip
@@ -178,6 +177,22 @@ mge_vu1_yhi:
 	NOP	NOP
 mge_vu1_guard_ok:
 ; STQ perspectivo
+	NOP	mr32.xyzw	VF20, VF17
+	NOP	NOP
+	NOP	NOP
+	NOP	mr32.xyzw	VF20, VF20
+	NOP	NOP
+	NOP	NOP
+	NOP	mr32.xyzw	VF20, VF20
+	NOP	mr32.xyzw	VF24, VF18
+	NOP	NOP
+	NOP	NOP
+	NOP	mr32.xyzw	VF24, VF24
+	NOP	NOP
+	NOP	NOP
+	add.y	VF20, VF24, VF00	NOP
+	NOP	NOP
+	NOP	NOP
 	mulq.xy	VF22, VF20, Q	NOP
 	NOP	NOP
 	NOP	NOP
@@ -262,7 +277,10 @@ mge_vu1_guard_ok:
 	NOP	NOP
 ; shade/AO codificado no alfa
 	NOP	loi	128
-	subi.z	VF29, VF20, I	NOP
+	NOP	mr32.xyzw	VF29, VF19
+	NOP	NOP
+	NOP	NOP
+	subi.z	VF29, VF29, I	NOP
 	NOP	NOP
 	NOP	NOP
 	NOP	loi	0.007874
@@ -386,7 +404,7 @@ mge_vu1_guard_ok:
 	NOP	sq	VF22, 0(VI02)
 	NOP	sq	VF23, 1(VI02)
 	NOP	sq	VF26, 2(VI02)
-	NOP	iaddiu	VI01, VI01, 4
+	NOP	iaddiu	VI01, VI01, 3
 	NOP	NOP
 	NOP	NOP
 	NOP	iaddiu	VI02, VI02, 3

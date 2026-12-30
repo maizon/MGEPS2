@@ -152,15 +152,17 @@ static int pad_ready = 0;
 /* ---- VU1 ---- */
 extern u32 mge_vu1_world_start __attribute__((section(".vutext")));
 extern u32 mge_vu1_world_end __attribute__((section(".vutext")));
-#define VU_WORLD_MAX_VERTS 120
-#define VU_INPUT_QWORDS (17 + VU_WORLD_MAX_VERTS * 4)
+#define VU_WORLD_MAX_VERTS 165 /* 48B/vert: entrada 512q, saida 496q */
+#define VU_INPUT_QWORDS (17 + VU_WORLD_MAX_VERTS * 3)
 typedef union {
     float f[4];
     u32 u[4];
     u64 d[2];
 } vu_qword;
-static vu_qword vu_input[VU_INPUT_QWORDS] __attribute__((aligned(64)));
-static packet2_t *vu_packet = NULL;
+static vu_qword vu_input[2][VU_INPUT_QWORDS] __attribute__((aligned(64)));
+static packet2_t *vu_packet[2] = {NULL, NULL};
+static int vu_stage = 0; /* double-buffer EE staging */
+static int vu_inflight = 0;
 static int vu_ready = 0;    /* microprograma enviado ao VU1 */
 static int vu_enabled = 1;  /* Quadrado alterna */
 static int vu_used = 0;     /* ultimo frame desenhou pelo VU1 */
@@ -2681,13 +2683,16 @@ static void emit_quad(batch_t *batch, const mge_mat4 *vp,
 {
     emit_vertex tri[3];
     float urep = (x1 - x0) / 4.0f, vrep = (z1 - z0) / 4.0f;
-    tri[0] = ev(x0, y, z0, 0, 0, r, g, b);
-    tri[1] = ev(x1, y, z0, urep, 0, r, g, b);
-    tri[2] = ev(x1, y, z1, urep, vrep, r, g, b);
+    /* Contrato code128: ev()=sem shade no CPU, mas VU1 sombreia
+     * sempre (normal zero+AO0 = preto no meio-fio). Quad chao
+     * usa evn normal+y AO1: CPU e VU1 mesma luz. */
+    tri[0] = evn(x0, y, z0, 0, 0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[1] = evn(x1, y, z0, urep, 0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[2] = evn(x1, y, z1, urep, vrep, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
     batch_triangle(batch, vp, cam, tri);
-    tri[0] = ev(x0, y, z0, 0, 0, r, g, b);
-    tri[1] = ev(x1, y, z1, urep, vrep, r, g, b);
-    tri[2] = ev(x0, y, z1, 0, vrep, r, g, b);
+    tri[0] = evn(x0, y, z0, 0, 0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[1] = evn(x1, y, z1, urep, vrep, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[2] = evn(x0, y, z1, 0, vrep, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
     batch_triangle(batch, vp, cam, tri);
 }
 
@@ -3181,9 +3186,9 @@ static void emit_crowd(batch_t *batch, const mge_mat4 *vp,
     };
     mge_vec3 up = mge_vec3_make(0, 1, 0);
     int i;
-    for (i = 0; i < 24; i++) {
+    for (i = 0; i < 128; i++) {
         float side = (i & 1) ? 4.9f : -4.9f;
-        float along = -44.0f + (float)(i / 2) * 5.2f +
+        float along = -84.0f + (float)(i / 2) * 2.65f +
                       sinf(elapsed * 0.7f + (float)i) * 0.8f;
         float x = (i % 4 < 2) ? along : side + ((i % 4 == 2) ? 32.0f : -32.0f);
         float z = (i % 4 < 2) ? side + ((i % 4 == 0) ? -32.0f : 32.0f) : along;
@@ -3208,6 +3213,43 @@ static void emit_crowd(batch_t *batch, const mge_mat4 *vp,
                           mge_vec3_make(x, 0.24f, z),
                           ax, up, az, 0.22f, 0.24f, 0.15f,
                           52, 56, 78);
+    }
+}
+
+/* Trafego 12: carros simples em faixas, LOD por distancia. */
+static void emit_traffic(batch_t *batch, const mge_mat4 *vp,
+                         mge_vec3 cam_pos, float elapsed)
+{
+    static const unsigned char cols[6][3] = {
+        {200,60,60},{60,90,200},{230,200,70},
+        {240,240,240},{70,180,120},{240,140,60}
+    };
+    mge_vec3 up = mge_vec3_make(0, 1, 0);
+    int i;
+    for (i = 0; i < 12; i++) {
+        float lane = (i & 1) ? 1.8f : -1.8f;
+        float dir = (i & 1) ? 1.0f : -1.0f;
+        float along = fmodf(elapsed * (6.0f + (float)(i % 3)) * dir +
+                            (float)i * 23.0f + 200.0f, 160.0f) - 80.0f;
+        float x, z;
+        mge_vec3 ax, az;
+        const unsigned char *col = cols[i % 6];
+        if (i % 4 < 2) {
+            x = along; z = -32.0f + lane;
+            ax = mge_vec3_make(dir, 0, 0); az = mge_vec3_make(0, 0, 1);
+        } else {
+            x = 32.0f + lane; z = along;
+            ax = mge_vec3_make(0, 0, dir); az = mge_vec3_make(1, 0, 0);
+        }
+        if ((x - cam_pos.x) * (x - cam_pos.x) +
+                (z - cam_pos.z) * (z - cam_pos.z) > 75.0f * 75.0f ||
+            !box_visible(x, 0.7f, z, 2.4f, 0.9f, 2.4f)) continue;
+        emit_oriented_box(batch, vp, cam_pos,
+                          mge_vec3_make(x, 0.55f, z), ax, up, az,
+                          2.1f, 0.42f, 0.92f, col[0], col[1], col[2]);
+        emit_oriented_box(batch, vp, cam_pos,
+                          mge_vec3_make(x, 1.12f, z), ax, up, az,
+                          1.05f, 0.34f, 0.82f, 40, 55, 75);
     }
 }
 
@@ -3495,26 +3537,34 @@ static void vu1_upload_program(void)
     dma_channel_wait(DMA_CHANNEL_VIF1, 0);
     packet2_free(packet);
 
-    vu_packet = packet2_create(16, P2_TYPE_NORMAL, P2_MODE_CHAIN, 1);
-    vu_ready = (vu_packet != NULL);
+    vu_packet[0] = packet2_create(16, P2_TYPE_NORMAL, P2_MODE_CHAIN, 1);
+    vu_packet[1] = packet2_create(16, P2_TYPE_NORMAL, P2_MODE_CHAIN, 1);
+    vu_ready = (vu_packet[0] != NULL && vu_packet[1] != NULL);
 }
 
 static void vu1_flush(void)
 {
-    packet2_reset(vu_packet, 0);
-    packet2_chain_open_cnt(vu_packet, 0, 0, 0);
-    packet2_vif_flush(vu_packet, 0);
+    packet2_t *pkt = vu_packet[vu_stage];
+    if (vu_inflight) {
+        dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+        vu_inflight = 0;
+    }
+    packet2_reset(pkt, 0);
+    packet2_chain_open_cnt(pkt, 0, 0, 0);
+    packet2_vif_flush(pkt, 0);
     /* NOP de alinhamento do close_tag (assert packet2, prova
      * PCSX2/ARMSX2 2026-12-30: sem ele aborta p/ o browser). */
-    packet2_vif_nop(vu_packet, 0);
-    packet2_chain_close_tag(vu_packet);
-    packet2_utils_vu_add_end_tag(vu_packet);
-    dma_channel_send_packet2(vu_packet, DMA_CHANNEL_VIF1, 1);
+    packet2_vif_nop(pkt, 0);
+    packet2_chain_close_tag(pkt);
+    packet2_utils_vu_add_end_tag(pkt);
+    dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 1);
     dma_channel_wait(DMA_CHANNEL_VIF1, 0);
 }
 
+static vu_qword *vu_input_stage(void) { return vu_input[vu_stage]; }
+
 /* Desenha os vertices coletados de um material pelo VU1 em
- * lotes de 120: transformacao, clipping de guarda/ADC, Gouraud,
+ * lotes de 165 (48B/vert, double-buffer EE): transformacao, clipping de guarda/ADC, Gouraud,
  * fog e STQ no microprograma; XGKICK direto ao GS. O estado de
  * textura/primitiva ja foi enviado e confirmado (finish) pelo
  * chamador. Retorna vertices enviados. */
@@ -3522,6 +3572,8 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
                           mge_vec3 cam_pos)
 {
     int offset, sent = 0;
+    vu_qword *vu_input;
+    packet2_t *pkt;
     if (!vu_ready || batch->vu_count <= 0) {
         return 0;
     }
@@ -3532,6 +3584,7 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         if (count > VU_WORLD_MAX_VERTS) count = VU_WORLD_MAX_VERTS;
         count -= count % 3;
         if (count <= 0) break;
+        vu_input = vu_input_stage(); pkt = vu_packet[vu_stage];
         for (c = 0; c < 4; c++) {
             vu_input[c].f[0] = vp->m[c * 4 + 0];
             vu_input[c].f[1] = vp->m[c * 4 + 1];
@@ -3579,38 +3632,37 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         vu_input[16].d[1] = 0x02ULL | (0x01ULL << 4) | (0x05ULL << 8);
         for (i = 0; i < count; i++) {
             const emit_vertex *v = &batch->vu_verts[offset + i];
-            vu_qword *q0 = &vu_input[17 + i * 4];
+            vu_qword *q0 = &vu_input[17 + i * 3];
             q0[0].f[0] = v->pos.x; q0[0].f[1] = v->pos.y;
             q0[0].f[2] = v->pos.z; q0[0].f[3] = v->u;
             q0[1].f[0] = v->normal.x; q0[1].f[1] = v->normal.y;
             q0[1].f[2] = v->normal.z; q0[1].f[3] = v->v;
             q0[2].f[0] = v->r; q0[2].f[1] = v->g;
-            q0[2].f[2] = v->b; q0[2].f[3] = v->a;
-            q0[3].f[0] = v->u; q0[3].f[1] = v->v;
-            q0[3].f[2] = v->a; q0[3].f[3] = 1.0f;
+            q0[2].f[2] = v->b; q0[2].f[3] = v->a; /* 48B: u/v/code nos w */
         }
-        packet2_reset(vu_packet, 0);
-        /* UNPACK do VIF1 conta no maximo 256 qwords por vez:
-         * cabecalho e vertices vao em segmentos de ate 240. */
-        packet2_utils_vu_add_unpack_data(vu_packet, 0, vu_input,
-                                         17, 0);
+        packet2_reset(pkt, 0);
+        packet2_utils_vu_add_unpack_data(pkt, 0, vu_input, 17, 0);
         {
             int seg;
-            for (seg = 0; seg < count; seg += 60) {
+            for (seg = 0; seg < count; seg += 80) {
                 int seg_count = count - seg;
-                if (seg_count > 60) seg_count = 60;
+                if (seg_count > 80) seg_count = 80;
                 packet2_utils_vu_add_unpack_data(
-                    vu_packet, 17 + seg * 4,
-                    &vu_input[17 + seg * 4], seg_count * 4, 0);
+                    pkt, 17 + seg * 3,
+                    &vu_input[17 + seg * 3], seg_count * 3, 0);
             }
         }
-        packet2_utils_vu_add_start_program(vu_packet, 0);
-        packet2_utils_vu_add_end_tag(vu_packet);
-        dma_channel_send_packet2(vu_packet, DMA_CHANNEL_VIF1, 1);
-        dma_channel_wait(DMA_CHANNEL_VIF1, 0);
-        vu1_flush();
+        packet2_utils_vu_add_start_program(pkt, 0);
+        packet2_utils_vu_add_end_tag(pkt);
+        /* Double-buffer EE: empacotou este lote enquanto o
+         * anterior rodava; espera so antes de sobrescrever DMEM. */
+        if (vu_inflight) dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+        dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 1);
+        vu_inflight = 1;
+        vu_stage ^= 1;
         sent += count;
     }
+    vu1_flush(); /* flush so por material, nao por lote */
     vu_world_verts += sent;
     vu_world_tris += sent / 3;
     return sent;
@@ -4940,6 +4992,7 @@ int main(void)
         emit_pedestrians(&b_flat, &vp, cam_pos);
         emit_character(&b_flat, &vp, cam_pos, elapsed);
         emit_crowd(&b_flat, &vp, cam_pos, elapsed);
+        emit_traffic(&b_flat, &vp, cam_pos, elapsed);
         emit_point_lights(&b_glow, &vp, cam_pos);
 
         emit_chunk_file(&b_build, &vp, cam_pos);
@@ -5072,8 +5125,12 @@ int main(void)
                            sec == 4 ? &b_flat :
                            sec == 5 ? &b_alpha : &b_glow;
             q = packet->data;
-            q = draw_framebuffer(q, 0, &frame[current]);
-            q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+            /* Dedup A+D: FRAME/XYOFFSET iguais nos 7 passes,
+             * so o primeiro emite (estado GS persiste). */
+            if (sec == 0) {
+                q = draw_framebuffer(q, 0, &frame[current]);
+                q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+            }
             if (sec < 4) {
                 texbuffer_t *tex = sec == 0 ? &tex_ground :
                                    sec == 1 ? &tex_asphalt :
@@ -5136,9 +5193,7 @@ int main(void)
             }
         }
         }
-        mge_profiler_record(&profiler, "world",
-                            ticks_to_ms(cpu_ticks() - t0));
-        mge_profiler_record(&profiler, "vu1",
+        mge_profiler_record(&profiler, "draw",
                             ticks_to_ms(cpu_ticks() - t0));
 
         /* Pacote B (GIF): profiler/radar por cima de tudo. */

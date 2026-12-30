@@ -191,3 +191,21 @@ Print supreme10-t24: carro vermelho real, sem bege, sem faixa
 preta, faixa amarela visível, FPS15 MS30,9 P95 46,8 VU1346 no
 PCSX2 local sob carga do host (não prova 30fps no alvo).
 Percentual mantido ~76,5% e nota ~7,4 até prova ARMSX2/PS2 real.
+
+## Lote unico 48B/165/multidao (2026-12-30 noite)
+VU1 vertice 64B->48B (u/v/code nos w, mr32+latencia NOP),
+lote 120->165, double-buffer EE staging 2x, flush so por
+material, dedup FRAME/XYOFFSET nos 7 passes, profiler secao
+draw distinta, multidao 24->128 LOD (longe 1 caixa), trafego
+12 carros faixas. Meio-fio preto: emit_quad ev() normal zero
+code128 vs VU1 sombreando sempre + latencia mr32; correcao
+evn normal+y AO1, validacao CPU=VU1 luz 0,898/0,801/0,767.
+Print lote-unico-165.png PCSX2 local: cena integra, meio-fio
+bege, trafego/multidao visiveis, FPS15 MS39,5 P95 45,4
+VU1925 sob carga host (baseline FPS15 MS30,9 P95 46,8
+VU1346; mais geometria, sem prova 30fps alvo). QA automatico
+chao preto 6,49% reprova (limite 3%, sombras/props no recorte).
+make test verde, bench sem regressao, ISO regenerada.
+Percentual mantido ~76,5% nota ~7,4 ate prova ARMSX2.
+Strips/dual-issue/residente-material/audio-ADPCM/save-missoes:
+prototipos fechados em mgeps2-provas, integracao pendente.

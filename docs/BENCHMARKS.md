@@ -149,3 +149,9 @@ MS 18,0 a FPS 30.
   stream 11,40ms, astar 21,21ms, render queue 25,21ms.
 - Alvo local PCSX2: VU 1.342 tri, FPS 30, MS 22,7, DSK 24/24
   (print vu1-geometria-densidade.png); DSK 44/44 em outro print.
+
+## Lote unico 2026-12-30 noite
+Host bench: arena 0,54 culling 2,81 stream 11,17 skinning
+11,47 astar 20,46 mixer 10,73 vehicle 20,34 renderqueue
+18,48 transform+fog 17,52 ms. PCSX2 local lote165:
+FPS15 MS39,5 P95 45,4 VU1925 (multidao128+trafego12).
