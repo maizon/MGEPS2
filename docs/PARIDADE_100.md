@@ -130,3 +130,41 @@ browser). Nota visual honesta nossa: **~7,2/10** (era ~7; meta
 8, quem julga e o Maicon). Total mantido **~73,5%** — polimento
 visual nao infla capacidade. Ainda NAO provado: nota 8,
 streaming continuo do disco, editor de mapa, save, PS2 real.
+
+Atualizacao 2026-12-30 (rodada VU1 geometria + extracao dumps):
+aplicados numeros BLACK/GH3 (extracao total: BLACK 2.601
+draws/~83,5k tri, GH3 965 draws/~51,1k tri, AA1~0, FGE=0,
+Gouraud, mipmap MXL4 K-3,125/-8). Provado local PCSX2:
+**VU1 na geometria inteira** (chao/rua/predio/carro/flat via
+microprograma proprio: transform, Gouraud sol wrap+fill+
+hemisferio, fog 35-95m, STQ perspectivo, clamp de guarda;
+clipping near/far segue pre-cheque EE + fallback CPU 6 planos;
+ADC por branch descartava tudo no microVU e no ARMSX2 do
+Maicon - prova prints vu10/vu16 - removido), VU 1.342-1.526
+tri/frame no overlay, FPS 30 MS 19,1-24,0 nos prints bons
+(antes VU 0,0% no ARMSX2, MS 19,4). **Mipmap MXL4
+linear-mip-linear, K fachada -3,0, chao/rua -2,0**; fachada
+UV mesma escala nos eixos (largura/5,6, altura/5,6) +
+variacao por predio (paleta 16, altura 3 faixas, offset UV,
+densidade). Densidade perto (parapeito/montantes/AC/cano/
+placa/floreira), **multidao instanciada barata** (24 pessoas,
+cor+fase), **luz pontual falsa** (16 lanternas halo+piscina),
+passes alpha separados sombra x glow. **Streaming continuo
+do disco provado**: editor de mapa (tools/city_editor.py,
+seed 7, 128x128m, 64 chunks) + pack_city.py -> CITY.BIN na
+ISO, nucleo disc_stream lendo fatias de cdrom0: com orcamento
+2KiB/frame, overlay DSK 44/44 chunks validados por checksum
+(print streaming-disco-dsk44.png); desenho/colisao dos chunks
+residentes ainda nao ligados (cidade procedural desenha).
+Save com read-back+checksum no codigo (SAV OK/ERR no overlay;
+prova local pendente, cartao local nao formatado). Raiz ISO
+multi-setor quebrou boot local (pc=0) - por isso CITY.BIN
+arquivo unico. Rua ainda escura demais no print (textura
+asfalto+mipmap ligados; piso de luminancia subiu, nao
+resolveu - causa em aberto). ECC: make test verde (23
+binarios C + 42 testes Python), bench sem regressao
+atribuivel, build EE limpo. Renderer 17,5->18,5, streaming
+8,5->10,0, entidades 5,5->6,0; **total honesto ~76,5%**.
+Nota visual nossa **~7,4/10** (meta 8, Maicon julga).
+Ainda NAO provado: VU% no ARMSX2/PS2 real, nota 8, save no
+alvo, chunks residentes desenhando, pos 160x112, arena VRAM.

@@ -143,3 +143,9 @@ batches), ou seja ~27-36 mil tri/s a 30 fps na vitrine —
 longe do teto teórico; o gargalo local é emissão CPU no
 emulador, não o GS. No ARMSX2 a versão anterior mediu
 MS 18,0 a FPS 30.
+
+## 2026-12-30 rodada VU1 geometria (ECC)
+- Host: make test verde; bench arena 0,70ms, culling 2,88ms,
+  stream 11,40ms, astar 21,21ms, render queue 25,21ms.
+- Alvo local PCSX2: VU 1.342 tri, FPS 30, MS 22,7, DSK 24/24
+  (print vu1-geometria-densidade.png); DSK 44/44 em outro print.

@@ -105,20 +105,37 @@ def directory_record(extent, data_length, flags, file_id):
     return bytes(record)
 
 
-def root_directory(cnf_length, exec_length, extras=()):
-    """Setor do diretorio raiz: ., .., arquivos e extras (alfabetica)."""
-    entries = [(SECTOR_EXEC, exec_length, EXEC_NAME),
-               (SECTOR_CNF, cnf_length, CNF_NAME)]
+def _pack_records(records):
+    """Empacota registros sem cruzar fronteira de setor (ECMA-119)."""
+    out = bytearray()
+    for rec in records:
+        room = SECTOR - (len(out) % SECTOR)
+        if len(rec) > room:
+            out += b"\x00" * room
+        out += rec
+    return bytes(out).ljust(
+        ((len(out) + SECTOR - 1) // SECTOR) * SECTOR, b"\x00")
+
+
+def root_directory(cnf_length, exec_length, extras=(),
+                   sector_cnf=SECTOR_CNF, sector_exec=SECTOR_EXEC,
+                   root_sectors=1):
+    """Diretorio raiz (1+ setores): ., .., arquivos e extras."""
+    entries = [(sector_exec, exec_length, EXEC_NAME),
+               (sector_cnf, cnf_length, CNF_NAME)]
     entries += [(extent, length, name) for extent, length, name in extras]
     entries.sort(key=lambda e: e[2])
-    records = b"".join(
-        [directory_record(SECTOR_ROOT, SECTOR, 2, b"\x00"),
-         directory_record(SECTOR_ROOT, SECTOR, 2, b"\x01")] +
-        [directory_record(extent, length, 0, name.encode("ascii"))
-         for extent, length, name in entries])
-    if len(records) > SECTOR:
-        raise ValueError("diretorio raiz nao cabe em um setor")
-    return records.ljust(SECTOR, b"\x00")
+    records = ([directory_record(SECTOR_ROOT, root_sectors * SECTOR,
+                                 2, b"\x00"),
+                directory_record(SECTOR_ROOT, root_sectors * SECTOR,
+                                 2, b"\x01")] +
+               [directory_record(extent, length, 0,
+                                 name.encode("ascii"))
+                for extent, length, name in entries])
+    packed = _pack_records(records)
+    if len(packed) != root_sectors * SECTOR:
+        raise ValueError("diretorio raiz: setores calculados errados")
+    return packed
 
 
 def path_table(big_endian):
@@ -134,7 +151,8 @@ def path_table(big_endian):
     return bytes(table)
 
 
-def primary_volume_descriptor(total_sectors, path_table_size):
+def primary_volume_descriptor(total_sectors, path_table_size,
+                              root_sectors=1):
     """Setor 16: Primary Volume Descriptor completo."""
     pvd = bytearray(SECTOR)
     pvd[0] = 1                                       # tipo: primario
@@ -154,7 +172,8 @@ def primary_volume_descriptor(total_sectors, path_table_size):
     pvd[144:148] = struct.pack("<I", 0)              # path table L opcional
     pvd[148:152] = struct.pack(">I", SECTOR_PATH_M)  # path table M
     pvd[152:156] = struct.pack(">I", 0)              # path table M opcional
-    root_record = directory_record(SECTOR_ROOT, SECTOR, 2, b"\x00")
+    root_record = directory_record(SECTOR_ROOT,
+                                   root_sectors * SECTOR, 2, b"\x00")
     pvd[156:156 + len(root_record)] = root_record    # registro da raiz
     pvd[190:318] = text_field("", 128)               # volume set identifier
     pvd[318:446] = text_field(PUBLISHER_ID, 128)     # publisher identifier
@@ -204,8 +223,17 @@ def build_iso(elf_bytes, vmode="NTSC", extras=()):
 
     cnf = system_cnf(vmode)
     exec_sectors = (len(elf_bytes) + SECTOR - 1) // SECTOR
+    # Tamanho da raiz depende so dos nomes (streaming: 64 chunks).
+    names = [EXEC_NAME, CNF_NAME] + [n for n, _ in extras]
+    probe = [directory_record(0, 0, 2, b"\x00"),
+             directory_record(0, 0, 2, b"\x01")] + [
+        directory_record(0, 0, 0, n.encode("ascii"))
+        for n in sorted(names)]
+    root_sectors = len(_pack_records(probe)) // SECTOR
+    sector_cnf = SECTOR_ROOT + root_sectors
+    sector_exec = sector_cnf + 1
     extra_entries = []
-    cursor = SECTOR_EXEC + exec_sectors
+    cursor = sector_exec + exec_sectors
     for name, data in extras:
         extra_entries.append((cursor, len(data), name))
         cursor += (len(data) + SECTOR - 1) // SECTOR
@@ -214,13 +242,15 @@ def build_iso(elf_bytes, vmode="NTSC", extras=()):
 
     sectors = []
     sectors.append(b"\x00" * (SECTOR_PVD * SECTOR))          # 0-15 sistema
-    sectors.append(primary_volume_descriptor(total_sectors, len(table)))
+    sectors.append(primary_volume_descriptor(total_sectors,
+                                             len(table), root_sectors))
     sectors.append(volume_terminator())                      # 17
     sectors.append(table.ljust(SECTOR, b"\x00"))             # 18 path L
     sectors.append(path_table(big_endian=True)
                    .ljust(SECTOR, b"\x00"))                  # 19 path M
     sectors.append(root_directory(len(cnf), len(elf_bytes),
-                                  extra_entries))  # 20 raiz
+                                  extra_entries, sector_cnf,
+                                  sector_exec, root_sectors))
     sectors.append(cnf.ljust(SECTOR, b"\x00"))               # 21 SYSTEM.CNF
     sectors.append(elf_bytes.ljust(exec_sectors * SECTOR, b"\x00"))
     for _name, data in extras:
