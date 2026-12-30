@@ -1,0 +1,355 @@
+#include "mgeps2/ai.h"
+
+#include <math.h>
+
+static int clamp_int(int value, int low, int high)
+{
+    if (value < low) return low;
+    if (value > high) return high;
+    return value;
+}
+
+void mge_ai_grid_init(mge_ai_grid *grid, int width, int height,
+                      float cell_size, mge_vec3 origin)
+{
+    if (!grid) return;
+    grid->width = clamp_int(width, 1, MGE_AI_GRID_MAX);
+    grid->height = clamp_int(height, 1, MGE_AI_GRID_MAX);
+    grid->cell_size = cell_size > 0.0f ? cell_size : 1.0f;
+    grid->origin = origin;
+    mge_ai_grid_clear(grid);
+}
+
+void mge_ai_grid_clear(mge_ai_grid *grid)
+{
+    int i;
+    if (!grid) return;
+    for (i = 0; i < MGE_AI_GRID_MAX * MGE_AI_GRID_MAX; i++)
+        grid->blocked[i] = 0;
+}
+
+void mge_ai_grid_set_blocked(mge_ai_grid *grid, int x, int z, int blocked)
+{
+    if (!grid || x < 0 || z < 0 || x >= grid->width || z >= grid->height)
+        return;
+    grid->blocked[z * MGE_AI_GRID_MAX + x] = blocked ? 1 : 0;
+}
+
+int mge_ai_grid_is_blocked(const mge_ai_grid *grid, int x, int z)
+{
+    if (!grid || x < 0 || z < 0 || x >= grid->width || z >= grid->height)
+        return 1;
+    return grid->blocked[z * MGE_AI_GRID_MAX + x] != 0;
+}
+
+mge_vec3 mge_ai_cell_to_world(const mge_ai_grid *grid, mge_ai_cell cell)
+{
+    if (!grid) return mge_vec3_make(0.0f, 0.0f, 0.0f);
+    return mge_vec3_make(
+        grid->origin.x + ((float)cell.x + 0.5f) * grid->cell_size,
+        grid->origin.y,
+        grid->origin.z + ((float)cell.z + 0.5f) * grid->cell_size);
+}
+
+int mge_ai_world_to_cell(const mge_ai_grid *grid, mge_vec3 point,
+                         mge_ai_cell *out_cell)
+{
+    int x, z;
+    if (!grid || !out_cell) return 0;
+    x = (int)floorf((point.x - grid->origin.x) / grid->cell_size);
+    z = (int)floorf((point.z - grid->origin.z) / grid->cell_size);
+    if (x < 0 || z < 0 || x >= grid->width || z >= grid->height) return 0;
+    out_cell->x = x;
+    out_cell->z = z;
+    return 1;
+}
+
+static int heuristic(mge_ai_cell a, mge_ai_cell b)
+{
+    int dx = a.x - b.x;
+    int dz = a.z - b.z;
+    if (dx < 0) dx = -dx;
+    if (dz < 0) dz = -dz;
+    return dx + dz;
+}
+
+int mge_ai_find_path(const mge_ai_grid *grid, mge_ai_cell start,
+                     mge_ai_cell goal, mge_ai_cell *out_path,
+                     int out_capacity, int *out_length)
+{
+    /* Areas de trabalho fixas (sem alocacao, fora da pilha). */
+    static int g_score[MGE_AI_GRID_MAX * MGE_AI_GRID_MAX];
+    static int came_from[MGE_AI_GRID_MAX * MGE_AI_GRID_MAX];
+    static uint8_t state[MGE_AI_GRID_MAX * MGE_AI_GRID_MAX];
+    /* Ordem fixa de vizinhos: norte, leste, sul, oeste. */
+    static const int step_x[4] = {0, 1, 0, -1};
+    static const int step_z[4] = {-1, 0, 1, 0};
+    int cells, i, start_index, goal_index, found = 0;
+
+    if (out_length) *out_length = 0;
+    if (!grid || !out_path || out_capacity <= 0) return 0;
+    if (mge_ai_grid_is_blocked(grid, start.x, start.z) ||
+        mge_ai_grid_is_blocked(grid, goal.x, goal.z))
+        return 0;
+
+    cells = grid->width * grid->height;
+    for (i = 0; i < cells; i++) {
+        g_score[i] = -1;
+        came_from[i] = -1;
+        state[i] = 0; /* 0 nao visto, 1 aberto, 2 fechado */
+    }
+    start_index = start.z * grid->width + start.x;
+    goal_index = goal.z * grid->width + goal.x;
+    g_score[start_index] = 0;
+    state[start_index] = 1;
+
+    /* Heap binario de abertos (f, indice): sem varrer a grade inteira
+     * a cada passo. Entradas velhas sao descartadas ao sair do heap. */
+    {
+        static int heap_index[MGE_AI_GRID_MAX * MGE_AI_GRID_MAX * 2];
+        static int heap_f[MGE_AI_GRID_MAX * MGE_AI_GRID_MAX * 2];
+        int heap_count = 0;
+
+        heap_index[0] = start_index;
+        heap_f[0] = heuristic(start, goal);
+        heap_count = 1;
+
+        while (heap_count > 0) {
+            int best, dir;
+            mge_ai_cell current;
+            /* Pop do menor (f, indice). */
+            best = heap_index[0];
+            heap_count--;
+            if (heap_count > 0) {
+                int pos = 0;
+                heap_index[0] = heap_index[heap_count];
+                heap_f[0] = heap_f[heap_count];
+                for (;;) {
+                    int left = pos * 2 + 1, right = left + 1, smallest = pos;
+                    if (left < heap_count &&
+                        (heap_f[left] < heap_f[smallest] ||
+                         (heap_f[left] == heap_f[smallest] &&
+                          heap_index[left] < heap_index[smallest])))
+                        smallest = left;
+                    if (right < heap_count &&
+                        (heap_f[right] < heap_f[smallest] ||
+                         (heap_f[right] == heap_f[smallest] &&
+                          heap_index[right] < heap_index[smallest])))
+                        smallest = right;
+                    if (smallest == pos) break;
+                    {
+                        int ti = heap_index[pos], tf = heap_f[pos];
+                        heap_index[pos] = heap_index[smallest];
+                        heap_f[pos] = heap_f[smallest];
+                        heap_index[smallest] = ti;
+                        heap_f[smallest] = tf;
+                    }
+                    pos = smallest;
+                }
+            }
+            if (state[best] == 2) continue;
+            if (best == goal_index) {
+                found = 1;
+                break;
+            }
+            state[best] = 2;
+            current.x = best % grid->width;
+            current.z = best / grid->width;
+            for (dir = 0; dir < 4; dir++) {
+                int nx = current.x + step_x[dir];
+                int nz = current.z + step_z[dir];
+                int neighbor, tentative, pos;
+                mge_ai_cell ncell;
+                if (mge_ai_grid_is_blocked(grid, nx, nz)) continue;
+                neighbor = nz * grid->width + nx;
+                if (state[neighbor] == 2) continue;
+                tentative = g_score[best] + 1;
+                if (state[neighbor] == 1 && tentative >= g_score[neighbor])
+                    continue;
+                g_score[neighbor] = tentative;
+                came_from[neighbor] = best;
+                state[neighbor] = 1;
+                ncell.x = nx;
+                ncell.z = nz;
+                pos = heap_count++;
+                heap_index[pos] = neighbor;
+                heap_f[pos] = tentative + heuristic(ncell, goal);
+                while (pos > 0) {
+                    int parent = (pos - 1) / 2;
+                    if (heap_f[pos] > heap_f[parent] ||
+                        (heap_f[pos] == heap_f[parent] &&
+                         heap_index[pos] >= heap_index[parent]))
+                        break;
+                    {
+                        int ti = heap_index[pos], tf = heap_f[pos];
+                        heap_index[pos] = heap_index[parent];
+                        heap_f[pos] = heap_f[parent];
+                        heap_index[parent] = ti;
+                        heap_f[parent] = tf;
+                    }
+                    pos = parent;
+                }
+            }
+        }
+    }
+
+    if (!found) return 0;
+
+    /* Reconstroi de goal ate start contando o tamanho primeiro. */
+    {
+        int length = 0, index = goal_index, pos;
+        while (index >= 0) {
+            length++;
+            if (index == start_index) break;
+            index = came_from[index];
+        }
+        if (out_length) *out_length = length;
+        if (length > out_capacity) return 0;
+        index = goal_index;
+        for (pos = length - 1; pos >= 0; pos--) {
+            out_path[pos].x = index % grid->width;
+            out_path[pos].z = index / grid->width;
+            index = came_from[index];
+        }
+    }
+    return 1;
+}
+
+void mge_ai_agent_init(mge_ai_agent *agent, mge_vec3 position, float speed)
+{
+    if (!agent) return;
+    agent->position = position;
+    agent->speed = speed > 0.0f ? speed : 0.0f;
+    agent->grid = 0;
+    agent->path = 0;
+    agent->path_length = 0;
+    agent->path_index = 0;
+    agent->arrived = 1;
+}
+
+void mge_ai_agent_set_path(mge_ai_agent *agent, const mge_ai_grid *grid,
+                           const mge_ai_cell *path, int path_length)
+{
+    if (!agent) return;
+    agent->grid = grid;
+    agent->path = path;
+    agent->path_length = (grid && path && path_length > 0) ? path_length : 0;
+    agent->path_index = 0;
+    agent->arrived = agent->path_length == 0;
+    /* Pula a primeira celula se ja estiver (quase) no centro dela. */
+    if (!agent->arrived) {
+        mge_vec3 center = mge_ai_cell_to_world(grid, path[0]);
+        float dx = center.x - agent->position.x;
+        float dz = center.z - agent->position.z;
+        if (dx * dx + dz * dz < 0.0001f) agent->path_index = 1;
+        if (agent->path_index >= agent->path_length) agent->arrived = 1;
+    }
+}
+
+int mge_ai_agent_update(mge_ai_agent *agent, float dt)
+{
+    float budget;
+    if (!agent) return 1;
+    if (agent->arrived || !agent->grid || !agent->path) {
+        agent->arrived = 1;
+        return 1;
+    }
+    budget = agent->speed * (dt > 0.0f ? dt : 0.0f);
+    while (budget > 0.0f && agent->path_index < agent->path_length) {
+        mge_vec3 target =
+            mge_ai_cell_to_world(agent->grid, agent->path[agent->path_index]);
+        float dx = target.x - agent->position.x;
+        float dz = target.z - agent->position.z;
+        float distance = sqrtf(dx * dx + dz * dz);
+        if (distance <= budget) {
+            agent->position.x = target.x;
+            agent->position.z = target.z;
+            budget -= distance;
+            agent->path_index++;
+        } else {
+            agent->position.x += dx / distance * budget;
+            agent->position.z += dz / distance * budget;
+            budget = 0.0f;
+        }
+    }
+    if (agent->path_index >= agent->path_length) agent->arrived = 1;
+    return agent->arrived;
+}
+
+void mge_ai_walker_init(mge_ai_walker *walker, mge_vec3 position,
+                        mge_vec3 target, float speed)
+{
+    if (!walker) return;
+    walker->position = position;
+    walker->target = target;
+    walker->speed = speed > 0.0f ? speed : 0.0f;
+    walker->arrived = 0;
+}
+
+void mge_ai_walker_set_target(mge_ai_walker *walker, mge_vec3 target)
+{
+    if (!walker) return;
+    walker->target = target;
+    walker->arrived = 0;
+}
+
+/* 1 se o ponto esta dentro de celula livre (ou nao ha grade). */
+static int point_free(const mge_ai_grid *grid, mge_vec3 point)
+{
+    mge_ai_cell cell;
+    if (!grid) return 1;
+    if (!mge_ai_world_to_cell(grid, point, &cell)) return 0;
+    return !mge_ai_grid_is_blocked(grid, cell.x, cell.z);
+}
+
+int mge_ai_walker_update(mge_ai_walker *walker, const mge_ai_grid *grid,
+                         float dt)
+{
+    float dx, dz, distance, step;
+    float dir_x, dir_z;
+    int attempt;
+    if (!walker) return 1;
+    if (walker->arrived) return 1;
+
+    dx = walker->target.x - walker->position.x;
+    dz = walker->target.z - walker->position.z;
+    distance = sqrtf(dx * dx + dz * dz);
+    step = walker->speed * (dt > 0.0f ? dt : 0.0f);
+    if (distance <= step || distance < 0.0001f) {
+        walker->position.x = walker->target.x;
+        walker->position.z = walker->target.z;
+        walker->arrived = 1;
+        return 1;
+    }
+    if (step <= 0.0f) return 0;
+    dir_x = dx / distance;
+    dir_z = dz / distance;
+
+    /* Tentativas em ordem fixa: direto, esquerda, direita.
+     * Esquerda de (x,z) vista de cima e (z,-x); direita e (-z,x). */
+    for (attempt = 0; attempt < 3; attempt++) {
+        float try_x = dir_x, try_z = dir_z;
+        mge_vec3 next;
+        if (attempt == 1) {
+            try_x = dir_z;
+            try_z = -dir_x;
+        } else if (attempt == 2) {
+            try_x = -dir_z;
+            try_z = dir_x;
+        }
+        next = walker->position;
+        next.x += try_x * step;
+        next.z += try_z * step;
+        /* Olha um pouco alem do passo para nao encostar na parede. */
+        {
+            mge_vec3 ahead = walker->position;
+            ahead.x += try_x * (step + 0.25f);
+            ahead.z += try_z * (step + 0.25f);
+            if (!point_free(grid, next) || !point_free(grid, ahead))
+                continue;
+        }
+        walker->position = next;
+        return 0;
+    }
+    return 0; /* cercado: fica parado neste tick */
+}

@@ -25,21 +25,44 @@ chunks, LOD, culling, luz assada, orçamento de memória) e implementa tudo
 do zero, com código, formatos e assets próprios. Nada de código, texto ou
 asset de outro projeto entra aqui.
 
-## Estado atual (v0.1 — núcleo)
+## Estado atual (rodadas ECC 2026-12-30 — ~42% honesto)
 
-- `include/mgeps2/arena.h` — alocador arena (bump) com alinhamento e estatísticas.
-- `include/mgeps2/math3d.h` — vetores, AABB e teste de frustum para culling.
-- `include/mgeps2/chunk.h` — grade de chunks do mundo e seleção de LOD.
-- `include/mgeps2/stream.h` — fila de pedidos de streaming com prioridade e deduplicação.
-- `tests/test_core.c` — testes do núcleo, compiláveis no PC.
+Sistemas com lógica testada no PC (make test, 6 binários de teste) e
+compilando para o EE do PS2 junto do ELF:
 
-Ainda **não** roda no PS2: falta a camada de plataforma (PS2SDK, GS, VU1,
-controle, áudio). Isso é a próxima fase, ver `docs/ROADMAP.md`.
+- Núcleo: arena, matemática 3D, câmera/frustum, chunks/LOD, streaming,
+  colisão, fila de desenho, VRAM, input, profiler, entidades, malha/fog.
+- Mundo: formato binário próprio de chunk (.mgck, checksum, perfis
+  USB/SMB/HDD, leitura simulada) + conversor `tools/chunk_tool.py` com
+  relatório de orçamento RAM/VRAM.
+- Gameplay: animação (esqueleto, blend, skinning CPU), veículo arcade
+  com dano, personagem a pé (pulo, parede, natação), IA com A* (heap),
+  VM de bytecode de missões, mixer de áudio, save com checksum, HUD/radar.
+- Simulação de mundo integrada em `tests/test_world.c` provando os
+  sistemas juntos.
+- PS2: ELF com double buffer 512x448, cubo texturizado (textura
+  procedural na VRAM), câmera/fog da engine, pad DualShock opcional e
+  microprograma VU1 próprio que monta com dvp-as (ainda não ligado).
+
+**Honestidade:** ~42% pela tabela de `docs/PARIDADE_100.md`. Lógica no
+PC vale metade; a outra metade só entra rodando no PCSX2/PS2 real —
+prova que ainda falta e destrava o caminho aos 90%.
 
 ## Testar no PC
 
 ```sh
-make test
+make test    # 6 binários de teste + prova cruzada C x Python do chunk
+make bench   # benchmark ECC (regressão > 5% bloqueia)
+```
+
+## Compilar para o PS2
+
+```sh
+export PS2DEV=$HOME/workspace/toolchains/ps2dev
+export PS2SDK=$PS2DEV/ps2sdk
+export PATH=$PATH:$PS2DEV/ee/bin:$PS2DEV/dvp/bin:$PS2SDK/bin
+make -f Makefile.ps2            # build/mgeps2.elf
+make -f Makefile.ps2 vu1-check  # monta o microprograma VU1
 ```
 
 ## Fases

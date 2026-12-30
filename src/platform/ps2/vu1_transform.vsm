@@ -1,0 +1,25 @@
+; MGEPS2 - microprograma VU1 proprio: transforma um vertice pela
+; matriz view-projection. Protocolo de memoria VU (quadwords):
+;   0..3 = colunas da matriz VP, 4 = vertice (x,y,z,1), 5 = saida clip.
+; Estado: monta com dvp-as (make -f Makefile.ps2 vu1-check), mas ainda
+; NAO esta ligado ao ELF: execucao so conta como prova rodando no
+; PCSX2/PS2 real, e isso o Maicon ainda vai validar.
+
+	.vu
+	.align 4
+	.global mge_vu1_transform_start
+	.global mge_vu1_transform_end
+mge_vu1_transform_start:
+	NOP		lq	VF01, 0(VI00)
+	NOP		lq	VF02, 1(VI00)
+	NOP		lq	VF03, 2(VI00)
+	NOP		lq	VF04, 3(VI00)
+	NOP		lq	VF05, 4(VI00)
+	mulax.xyzw	ACC, VF01, VF05x	NOP
+	madday.xyzw	ACC, VF02, VF05y	NOP
+	maddaz.xyzw	ACC, VF03, VF05z	NOP
+	maddw.xyzw	VF06, VF04, VF05w	NOP
+	NOP		sq	VF06, 5(VI00)
+	NOP[E]		NOP
+	NOP		NOP
+mge_vu1_transform_end:

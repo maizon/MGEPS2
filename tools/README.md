@@ -1,11 +1,9 @@
 # Ferramentas (PC)
 
-Planejado, em Python, tudo original:
+- `chunk_tool.py` — gera chunk de teste determinístico no formato
+  próprio `.mgck` (mesmo layout do C, prova cruzada nos testes),
+  valida com `--check` e imprime relatório de orçamento RAM/VRAM e
+  tempo de leitura estimado por mídia (USB/SMB/HDD).
 
-- `converter` — modelos/texturas/colisão/áudio para os formatos da MGEPS2,
-  já prontos para DMA/VU1 e com textura paletizada.
-- `budget` — relatório de orçamento por chunk: RAM, VRAM e tempo de
-  leitura estimado em USB/SMB/HDD. Se estourar, o build avisa antes.
-- `validate` — checa buracos no mundo, chunk pesado demais e textura
-  fora do orçamento.
-- `iso` — monta a ISO final para OPL/PCSX2.
+Planejado: conversor de malha externa, validador de mundo e montador
+de ISO para OPL/PCSX2.

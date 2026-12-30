@@ -7,6 +7,7 @@
 #include "mgeps2/collision.h"
 #include "mgeps2/entity.h"
 #include "mgeps2/input.h"
+#include "mgeps2/mesh.h"
 #include "mgeps2/profiler.h"
 #include "mgeps2/render_queue.h"
 #include "mgeps2/vram.h"
@@ -156,6 +157,45 @@ static void test_entity(void)
     printf("entity ok\n");
 }
 
+static void test_mesh(void)
+{
+    static mge_mesh cube;
+    mge_aabb bounds;
+    unsigned char tex[64 * 64 * 4];
+    unsigned char r = 200, g = 0, b = 0;
+    mge_camera cam;
+    mge_mat4 vp;
+    float sx, sy, depth;
+
+    assert(mge_mesh_make_cube(&cube, 2.0f));
+    assert(cube.vertex_count == 24 && cube.index_count == 36);
+    bounds = mge_mesh_bounds(&cube);
+    assert(near(bounds.min.x, -1.0f) && near(bounds.max.z, 1.0f));
+    assert(!mge_mesh_add_triangle(&cube, 0, 1, 999));
+
+    assert(near(mge_fog_factor(0.0f, 4.0f, 9.0f), 0.0f));
+    assert(near(mge_fog_factor(20.0f, 4.0f, 9.0f), 1.0f));
+    mge_fog_apply(&r, &g, &b, 1.0f, 10, 20, 30);
+    assert(r == 10 && g == 20 && b == 30);
+
+    mge_texture_checker(tex, 64, 64, 8, 255, 255, 255, 0, 0, 0);
+    assert(tex[0] == 255 && tex[8 * 4] == 0);
+
+    cam.position = mge_vec3_make(0, 0, 5);
+    cam.target = mge_vec3_make(0, 0, 0);
+    cam.fov_y_deg = 55.0f;
+    cam.aspect = 512.0f / 448.0f;
+    cam.near_z = 0.1f;
+    cam.far_z = 100.0f;
+    mge_camera_view_projection(&cam, &vp);
+    assert(mge_project_vertex(&vp, mge_vec3_make(0, 0, 0),
+                              512, 448, &sx, &sy, &depth));
+    assert(near(sx, 256.0f) && near(sy, 224.0f));
+    assert(!mge_project_vertex(&vp, mge_vec3_make(0, 0, 10),
+                               512, 448, &sx, &sy, &depth));
+    printf("mesh ok\n");
+}
+
 int main(void)
 {
     test_camera();
@@ -165,6 +205,7 @@ int main(void)
     test_input();
     test_profiler();
     test_entity();
+    test_mesh();
     printf("MGEPS2 systems: todos os testes passaram\n");
     return 0;
 }

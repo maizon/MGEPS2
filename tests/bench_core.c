@@ -4,7 +4,11 @@
 #include "mgeps2/arena.h"
 #include "mgeps2/chunk.h"
 #include "mgeps2/math3d.h"
+#include "mgeps2/ai.h"
+#include "mgeps2/animation.h"
+#include "mgeps2/audio.h"
 #include "mgeps2/stream.h"
+#include "mgeps2/vehicle.h"
 
 /* Benchmark do nucleo no PC: linha de base ECC para detectar regressao.
  * Nao prova desempenho no PS2; isso so a fase 2 mede. */
@@ -88,6 +92,83 @@ int main(void)
             }
         }
         printf("stream fill/drain x%d: %.2f ms\n", rounds, now_ms() - start);
+    }
+
+    /* Skinning CPU: 10000 vertices x 20 rodadas. */
+    {
+        static mge_skin_vertex verts[10000];
+        static mge_vec3 out_pos[10000];
+        static mge_vec3 out_norm[10000];
+        mge_mat4 bones[4];
+        int round;
+        for (i = 0; i < 4; i++) bones[i] = mge_mat4_identity();
+        for (i = 0; i < 10000; i++) {
+            verts[i].position = mge_vec3_make((float)i * 0.01f, 1.0f, 0.0f);
+            verts[i].normal = mge_vec3_make(0.0f, 1.0f, 0.0f);
+            verts[i].bones[0] = 0; verts[i].bones[1] = 1;
+            verts[i].weights[0] = 0.7f; verts[i].weights[1] = 0.3f;
+            verts[i].influence_count = 2;
+        }
+        start = now_ms();
+        for (round = 0; round < 20; round++) {
+            mge_skin_transform_vertices(verts, 10000, bones, 4,
+                                        out_pos, out_norm);
+        }
+        sink += out_pos[9999].x;
+        printf("skinning 10000 verts x20: %.2f ms\n", now_ms() - start);
+    }
+
+    /* A* em grade 64x64 com parede: 200 buscas. */
+    {
+        static mge_ai_grid grid;
+        mge_ai_cell path[512];
+        mge_ai_cell from, to;
+        int length = 0, found = 0;
+        mge_ai_grid_init(&grid, 64, 64, 2.0f, mge_vec3_make(0, 0, 0));
+        for (i = 0; i < 60; i++) mge_ai_grid_set_blocked(&grid, 32, i, 1);
+        from.x = 2; from.z = 2; to.x = 61; to.z = 61;
+        start = now_ms();
+        for (i = 0; i < 200; i++) {
+            found += mge_ai_find_path(&grid, from, to, path, 512, &length);
+        }
+        sink += (float)length;
+        printf("astar 64x64 x200: %.2f ms (achou %d)\n",
+               now_ms() - start, found);
+    }
+
+    /* Mixer: 8 canais, 1 segundo a 22050 Hz, x20. */
+    {
+        static short tone[22050];
+        static short out[22050 * 2];
+        static mge_audio_mixer mixer;
+        int round;
+        for (i = 0; i < 22050; i++) tone[i] = (short)(i % 2000 - 1000);
+        start = now_ms();
+        for (round = 0; round < 20; round++) {
+            mge_audio_mixer_init(&mixer);
+            for (i = 0; i < 8; i++) {
+                mge_audio_play(&mixer, tone, 22050, 0.5f,
+                               (float)i / 7.0f * 2.0f - 1.0f, 0);
+            }
+            mge_audio_mix(&mixer, out, 22050);
+        }
+        sink += (float)out[100];
+        printf("mixer 8 canais 1s x20: %.2f ms\n", now_ms() - start);
+    }
+
+    /* Veiculo: 200000 passos fixos. */
+    {
+        mge_vehicle vehicle;
+        mge_vehicle_input input;
+        input.throttle = 1.0f; input.brake = 0.0f;
+        input.steer = 0.3f; input.handbrake = 0;
+        mge_vehicle_init(&vehicle, mge_vec3_make(0, 0, 0), 0.0f);
+        start = now_ms();
+        for (i = 0; i < iterations; i++) {
+            mge_vehicle_step_fixed(&vehicle, input);
+        }
+        sink += vehicle.position.x;
+        printf("vehicle step x%d: %.2f ms\n", iterations, now_ms() - start);
     }
 
     printf("sink=%f\n", (double)sink);

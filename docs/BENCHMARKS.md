@@ -14,3 +14,16 @@ Medições no PC (gcc -O2), só para detectar regressão do núcleo.
 
 Regra: regressão acima de 5% em qualquer linha bloqueia a entrega
 até explicar ou corrigir (ver `GARANTIA_ECC.md`).
+
+## 2026-12-30 — rodadas ECC (sistemas novos)
+
+| Teste | Resultado | Nota |
+| --- | --- | --- |
+| arena alloc x200000 | 0,55 ms | sem regressão |
+| culling x200000 | 2,66 ms | sem regressão |
+| chunk priority x200000 | 2,24 ms | sem regressão |
+| stream fill/drain x1562 | 11,35 ms | sem regressão |
+| skinning 10000 verts x20 | ~11 ms | novo |
+| astar 64x64 x200 | 954,69 -> **19,83 ms** | heap binário: ~48x mais rápido |
+| mixer 8 canais 1s x20 | ~11 ms | novo |
+| vehicle step x200000 | ~20 ms | novo |
