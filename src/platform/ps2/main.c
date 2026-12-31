@@ -1004,7 +1004,7 @@ static int memory_card_write_blob(const char *path,
                                   const unsigned char *bytes, int size)
 {
     int ret, fd;
-    mcOpen(0, 0, path, O_CREAT | O_WRONLY | O_TRUNC);
+    mcOpen(0, 0, path, O_CREAT | O_WRONLY);
     mcSync(0, NULL, &fd);
     if (fd < 0) return 0;
     mcWrite(fd, (void *)bytes, size);
