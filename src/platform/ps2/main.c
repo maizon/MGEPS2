@@ -984,7 +984,7 @@ static void init_pad(void)
 
 /* Save no memory card (melhor esforco): X no pad grava o slot 0.
  * Sem cartao, falha em silencio e o programa continua. */
-static void save_to_memory_card(float angle_y)
+static void save_to_memory_card(mge_vec3 player_position)
 {
     mge_save_data data;
     unsigned char bytes[MGE_SAVE_SIZE];
@@ -999,7 +999,9 @@ static void save_to_memory_card(float angle_y)
     mcSync(0, NULL, &ret);
 
     mge_save_init(&data, 0);
-    data.position = mge_vec3_make(angle_y, 0.0f, 0.0f);
+    /* O formato v1 salva a posicao real do jogador; angle_y nao e
+     * coordenada e gravar ali corrompia o estado persistido. */
+    data.position = player_position;
     data.health = 100;
     size = mge_save_serialize(&data, bytes, MGE_SAVE_SIZE);
     if (size != MGE_SAVE_SIZE) {
@@ -1041,6 +1043,10 @@ static void save_to_memory_card(float angle_y)
 static unsigned char disc_buffer[65536];
 static mge_disc_stream disc_stream;
 static int disc_stream_on;
+static FILE *disc_file;
+static int disc_request_center_valid;
+static int disc_request_center_x;
+static int disc_request_center_z;
 
 static int32_t disc_read(void *user, const mge_disc_read_info *info,
                          uint32_t offset, uint32_t max_bytes)
@@ -1057,25 +1063,38 @@ static int32_t disc_read(void *user, const mge_disc_read_info *info,
         if (idx < 0 || idx >= 64) return -1;
         snprintf(path, sizeof(path), "cdrom0:\\CITY.BIN;1");
         (void)info->name;
-        f = fopen(path, "rb");
-        if (!f) return -1;
-        if (fseek(f, (long)idx * 4096L + (long)offset,
-                  SEEK_SET) != 0) {
-            fclose(f);
+        /* Manter o descritor CDVD aberto evita abrir/fechar o arquivo
+         * em cada fatia do mesmo chunk. O seek continua explicito:
+         * o streamer pode intercalar chunks entre frames. */
+        if (disc_file == NULL) {
+            disc_file = fopen(path, "rb");
+            if (disc_file == NULL) return -1;
+        }
+        f = disc_file;
+        if (fseek(f, (long)idx * 4096L + (long)offset, SEEK_SET) != 0) {
+            fclose(disc_file);
+            disc_file = NULL;
             return -1;
         }
     }
     got = fread(disc_buffer + offset, 1, max_bytes, f);
-    fclose(f);
+    if (got == 0 && ferror(f)) {
+        clearerr(f);
+        fclose(disc_file);
+        disc_file = NULL;
+        return -1;
+    }
     return (int32_t)got;
 }
 
 /* Chunks residentes do disco: geometria+colisores guardados,
  * desenhados e colidindo (25 slots, frente editor/ULTIMATE). */
 #define RES_MAX 25
-#define RES_VERTS 96
-#define RES_IDXS 160
-#define RES_COLS 8
+/* O decoder aceita ate 512/1024/128; manter o mesmo teto aqui evita
+ * descartar silenciosamente chunks validos apos a desserializacao. */
+#define RES_VERTS 512
+#define RES_IDXS 1024
+#define RES_COLS 128
 typedef struct {
     int cx, cz, used;
     uint32_t nv, ni, nc;
@@ -1148,8 +1167,11 @@ static void disc_stream_init_once(void)
     mge_disc_stream_config_default(&cfg, disc_read);
     cfg.on_ready = disc_on_ready;
     cfg.chunk_size = 16.0f;
-    cfg.frame_budget_bytes = 2048;
-    cfg.max_slice_bytes = 2048;
+    /* 16 KiB/frame e fatias de 4 KiB: um chunk completo por
+     * callback, ate quatro leituras por pump sem monopolizar o EE. */
+    cfg.frame_budget_bytes = 16u * 1024u;
+    cfg.max_slice_bytes = 4096;
+    cfg.max_read_calls_per_frame = 4;
     cfg.grid_origin_x = -4;
     cfg.grid_origin_z = -4;
     cfg.grid_width = 8;
@@ -1161,16 +1183,24 @@ static void disc_stream_update(mge_vec3 cam_pos, mge_vec3 velocity,
                                int frame_count)
 {
     int cx, cz, dx, dz;
+    (void)frame_count;
     if (!disc_stream_on) return;
-    if ((frame_count % 120) == 0) {
-        cx = (int)floorf(cam_pos.x / 16.0f);
-        cz = (int)floorf(cam_pos.z / 16.0f);
+    cx = (int)floorf(cam_pos.x / 16.0f);
+    cz = (int)floorf(cam_pos.z / 16.0f);
+    /* Atualiza a vizinhanca quando a camera cruza para outro chunk,
+     * nao a cada 120 frames: isso remove janelas de 2-8 s sem pedidos
+     * e deixa o prefetch acompanhar a velocidade do veiculo. */
+    if (!disc_request_center_valid ||
+        cx != disc_request_center_x || cz != disc_request_center_z) {
         for (dz = -1; dz <= 1; dz++) {
             for (dx = -1; dx <= 1; dx++) {
                 mge_disc_stream_request(&disc_stream, cx + dx,
                                         cz + dz, MGE_LOD_DETAIL, 4096);
             }
         }
+        disc_request_center_x = cx;
+        disc_request_center_z = cz;
+        disc_request_center_valid = 1;
     }
     mge_disc_stream_pump(&disc_stream, cam_pos, velocity);
 }
@@ -4526,7 +4556,7 @@ int main(void)
                     }
                 }
                 if ((edge & PAD_CROSS) && !vehicle_driving) {
-                    save_to_memory_card(angle_y);
+                    save_to_memory_card(cam_pos);
                 }
                 if (edge & PAD_CIRCLE) {
                     audio_play_tone();
