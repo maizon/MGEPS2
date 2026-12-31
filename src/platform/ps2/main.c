@@ -1724,10 +1724,10 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             batch->vu_verts[batch->vu_count++] = tri[0];
             batch->vu_verts[batch->vu_count++] = tri[1];
             batch->vu_verts[batch->vu_count++] = tri[2];
-        } else {
-            batch_drop_tris++;
+            return;
         }
-        return;
+        /* Coletor VU1 cheio: continua no caminho CPU abaixo.
+         * Nunca descarta a geometria so porque o lote acelerado lotou. */
     }
     /* VU1 de verdade: triangulo opaco entre near/far vai cru
      * (pos/normal/cor/uv) para o microprograma, que transforma,
@@ -1830,6 +1830,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
         int gn, gi;
         for (i = 0; i < 3; i++) {
             gin[i].position = tri[i].pos;
+            gin[i].normal = tri[i].normal;
             gin[i].u = tri[i].u;
             gin[i].v = tri[i].v;
             gin[i].r = tri[i].r;
@@ -1880,7 +1881,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 v.pos = gv->position;
                 v.u = gv->u;
                 v.v = gv->v;
-                v.normal = mge_vec3_make(0.0f, 0.0f, 0.0f);
+                v.normal = gv->normal;
                 v.r = (unsigned char)(gv->r < 0.0f ? 0.0f :
                                       gv->r > 255.0f ? 255.0f : gv->r);
                 v.g = (unsigned char)(gv->g < 0.0f ? 0.0f :
@@ -1888,23 +1889,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 v.b = (unsigned char)(gv->b < 0.0f ? 0.0f :
                                       gv->b > 255.0f ? 255.0f : gv->b);
                 v.a = (unsigned char)(gv->a < 0.0f ? 0.0f :
-                                      gv->a > 128.0f ? 128.0f : gv->a);
-                if (gv->a > 128.0f) {
-                    /* Fallback CPU do Gouraud VU1 (normal media
-                     * do triangulo original, AO do codigo). */
-                    float ao = (gv->a - 128.0f) / 127.0f;
-                    unsigned char sr, sg, sb;
-                    shade_rgb(v.r, v.g, v.b,
-                              (tri[0].normal.x + tri[1].normal.x +
-                               tri[2].normal.x) / 3.0f,
-                              (tri[0].normal.y + tri[1].normal.y +
-                               tri[2].normal.y) / 3.0f,
-                              (tri[0].normal.z + tri[1].normal.z +
-                               tri[2].normal.z) / 3.0f, &sr, &sg, &sb);
-                    v.r = (unsigned char)(sr * ao);
-                    v.g = (unsigned char)(sg * ao);
-                    v.b = (unsigned char)(sb * ao);
-                }
+                                      gv->a > 255.0f ? 255.0f : gv->a);
                 {
                     float invw = 1.0f / cw;
                     batch_vertex(batch, cam_pos, &v,
@@ -1989,8 +1974,9 @@ static void batch_strip_add_guarded(batch_t *batch,
     if (n < 3) return;
     if (!vu_world_enabled || batch->vu_verts == NULL ||
         batch->strip_seg_buf == NULL || n > 256) {
-        if (*mode == 1) return; /* strip ja decidiu: nao lista */
-        *mode = 0;
+        if (*mode < 0) *mode = 0;
+        /* Slots CPU e coletor VU1 sao independentes: pode misturar
+         * strips acelerados com triângulos CPU sem corromper o lote. */
         for (i = 0; i + 2 < n; i++)
             batch_strip_tri_cpu(batch, vp, cam, verts, i);
         return;
@@ -2021,8 +2007,13 @@ static void batch_strip_add_guarded(batch_t *batch,
             if (run_start >= 0) {
                 /* run [run_start, i): vertices run_start..i+1 */
                 if (!batch_strip_add(batch, verts + run_start,
-                                     i - run_start + 2))
-                    batch_drop_tris += i - run_start;
+                                     i - run_start + 2)) {
+                    int j;
+                    /* Sem espaco no lote VU1/segmentos: renderiza
+                     * este run pela CPU, preservando todos os tris. */
+                    for (j = run_start; j < i; j++)
+                        batch_strip_tri_cpu(batch, vp, cam, verts, j);
+                }
                 run_start = -1;
             }
             batch_strip_tri_cpu(batch, vp, cam, verts, i);
@@ -2030,8 +2021,11 @@ static void batch_strip_add_guarded(batch_t *batch,
     }
     if (run_start >= 0) {
         if (!batch_strip_add(batch, verts + run_start,
-                             n - run_start))
-            batch_drop_tris += n - run_start - 2;
+                             n - run_start)) {
+            int j;
+            for (j = run_start; j + 2 < n; j++)
+                batch_strip_tri_cpu(batch, vp, cam, verts, j);
+        }
     }
 }
 
