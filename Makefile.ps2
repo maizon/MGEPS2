@@ -1,12 +1,30 @@
 # Build para o PS2 (EE). Requer PS2DEV/PS2SDK no ambiente.
 EE_BIN = build/mgeps2.elf
-EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/ee_chunk_cache.o build/ee_texquant.o build/ee_visgrid.o build/ee_mgtx.o build/ee_vu1_ref.o build/ee_clip.o build/ee_cmdlist.o build/ee_fmv_ipu.o build/ee_race.o build/ee_disc_stream.o build/ee_terrain.o build/ee_sky.o build/ee_lighting.o build/ee_material_presets.o build/ee_quality_governor.o build/ee_skinning.o build/vu1_transform.o build/audsrv_irx.o
+EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/ee_chunk_cache.o build/ee_texquant.o build/ee_visgrid.o build/ee_mgtx.o build/ee_vu1_ref.o build/ee_clip.o build/ee_cmdlist.o build/ee_fmv_ipu.o build/ee_race.o build/ee_disc_stream.o build/ee_terrain.o build/ee_sky.o build/ee_lighting.o build/ee_material_presets.o build/ee_quality_governor.o build/ee_skinning.o build/ee_rebirth.o build/vu1_transform.o build/audsrv_irx.o
 EE_LIBS = -ldraw -lgraph -lpacket -lpacket2 -ldma -lpad -lmc -laudsrv -lm
 EE_INCS += -Iinclude
 VMODE ?= NTSC
 # Midia OPL: cd (padrao, ~4 MB, pasta CD) ou dvd (padding >700 MiB,
 # pasta DVD). Ver docs/ISO_BOOT.md.
 MEDIA ?= cd
+# Captura de equivalencia CPU x VU1 (docs/VU1_TEST_MATRIX.md):
+# EQUIV=1 congela a cena e alterna VU por frames. Ao trocar o
+# valor, apague build/ps2_main.o (make nao rastreia a flag).
+EQUIV ?= 0
+ifneq ($(EQUIV),0)
+EE_CFLAGS += -DMGE_EQUIV_CAPTURE=$(EQUIV)
+endif
+# REBIRTH: nucleo grafico novo (2026-12-31). REBIRTH=0 volta ao
+# legacy 0488 exato (referencia/fallback). Ao trocar, apague
+# build/ps2_main.o (make nao rastreia a flag).
+NOSHADOW ?= 0
+ifeq ($(NOSHADOW),1)
+EE_CFLAGS += -DMGE_LAB_NOSHADOW=1
+endif
+REBIRTH ?= 1
+ifeq ($(REBIRTH),1)
+EE_CFLAGS += -DMGE_REBIRTH=1
+endif
 # Nome que o OPL lista: GAMEID.TITULO.iso, max 32 caracteres.
 OPL_ISO = build/MGES_001.00.MGEPS2.iso
 
@@ -42,7 +60,11 @@ build/ee_%.o: src/%.c $(wildcard include/mgeps2/*.h)
 # O main.c faz upload via VIF1 (packet2_vif_add_micro_program) no
 # boot e desenha o cubo pelo VU1, com fallback CPU. Execucao so
 # conta como prova rodando no PCSX2/PS2 real.
+ifeq ($(REBIRTH),1)
+build/vu1_transform.o: src/platform/ps2/rebirth_vu1.vsm
+else
 build/vu1_transform.o: src/platform/ps2/vu1_transform.vsm
+endif
 	mkdir -p build
 	$(PS2DEV)/dvp/bin/dvp-as $< -o $@
 

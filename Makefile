@@ -1,11 +1,11 @@
 CC ?= gcc
 CFLAGS ?= -std=c99 -Wall -Wextra -Werror -O2 -Iinclude
 
-CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/collision.c src/render_queue.c src/vram.c src/input.c src/profiler.c src/entity.c src/mesh.c src/chunk_io.c src/animation.c src/vehicle.c src/audio.c src/save.c src/ai.c src/script.c src/hud.c src/character.c src/fmv.c src/fx.c src/chunk_cache.c src/texquant.c src/visgrid.c src/mgtx.c src/vu1_ref.c src/clip.c src/cmdlist.c src/fmv_ipu.c src/race.c src/disc_stream.c src/terrain.c src/sky.c src/lighting.c src/material_presets.c src/quality_governor.c src/skinning.c
+CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/collision.c src/render_queue.c src/vram.c src/input.c src/profiler.c src/entity.c src/mesh.c src/chunk_io.c src/animation.c src/vehicle.c src/audio.c src/save.c src/ai.c src/script.c src/hud.c src/character.c src/fmv.c src/fx.c src/chunk_cache.c src/texquant.c src/visgrid.c src/mgtx.c src/vu1_ref.c src/clip.c src/cmdlist.c src/fmv_ipu.c src/race.c src/disc_stream.c src/terrain.c src/sky.c src/lighting.c src/material_presets.c src/quality_governor.c src/skinning.c src/rebirth.c
 
 .PHONY: test bench clean ps2-check
 
-test: build/test_batch_capacity build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache build/test_round48_core build/test_texquant build/test_visgrid build/test_mgtx build/test_audit_p0 build/test_audit_p1 build/test_vu1_ref build/test_clip_cmdlist build/test_stream_long build/test_fmv_ipu build/test_race build/test_disc_stream build/test_terrain build/test_sky build/test_lighting build/test_material_presets build/test_quality_governor
+test: build/test_batch_capacity build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache build/test_round48_core build/test_texquant build/test_visgrid build/test_mgtx build/test_audit_p0 build/test_audit_p1 build/test_vu1_ref build/test_clip_cmdlist build/test_stream_long build/test_fmv_ipu build/test_race build/test_disc_stream build/test_terrain build/test_sky build/test_lighting build/test_material_presets build/test_quality_governor build/test_rebirth
 	./build/test_batch_capacity
 	./build/test_core
 	./build/test_systems
@@ -35,6 +35,7 @@ test: build/test_batch_capacity build/test_core build/test_systems build/test_ch
 	./build/test_lighting
 	./build/test_material_presets
 	./build/test_quality_governor
+	./build/test_rebirth
 	python3 tests/test_city_editor.py
 	python3 tests/test_mgtx_cross.py
 	python3 tests/test_make_iso.py
@@ -180,3 +181,7 @@ build/test_material_presets: tests/test_material_presets.c $(CORE_SRC)
 build/test_quality_governor: tests/test_quality_governor.c $(CORE_SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) tests/test_quality_governor.c $(CORE_SRC) -lm -o $@
+
+build/test_rebirth: tests/test_rebirth.c $(CORE_SRC)
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_rebirth.c $(CORE_SRC) -lm -o $@

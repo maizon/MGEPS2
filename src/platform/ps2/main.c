@@ -302,7 +302,15 @@ static float player_move_x = 0.0f, player_move_z = 0.0f;
 static int player_run = 0, player_jump = 0;
 /* Menu Start + configuracoes */
 static int menu_open = 0, menu_cat = 0, menu_item = 0;
+#ifdef MGE_REBIRTH
+/* REBIRTH compatibilidade primeiro (Maicon 2026-12-31 12:08):
+ * sombras e efeitos nao essenciais DESLIGADOS, foco total em
+ * equivalencia CPUxVU1 no mundo aberto. Beleza/suavidade/
+ * desempenho depois, efeitos voltam um por um provados. */
+static int cfg_effects = 0;
+#else
 static int cfg_effects = 1;      /* glow/fumaca/luzes pontuais */
+#endif
 static int cfg_fps_cap = 60;     /* alvo padrao: 60 Hz (um vsync por frame) */
 static int cfg_shadows = 0;      /* desativadas por padrao: estabilidade/EE budget */
 static char menu_msg[40] = "";
@@ -2363,6 +2371,9 @@ static void emit_glow(batch_t *batch, const mge_mat4 *vp,
         {-1,0},{-0.71f,-0.71f},{0,-1},{0.71f,-0.71f}
     };
     int i;
+#ifdef MGE_REBIRTH
+    if (!cfg_effects) return; /* compat: glow desligado */
+#endif
     if (len > 38.0f) {
         return;
     }
@@ -3459,6 +3470,9 @@ static void emit_vehicle(batch_t *batch, batch_t *batch_env,
         }
     }
     /* Piscina de luz do farol no asfalto a frente. */
+#ifdef MGE_REBIRTH
+    if (cfg_effects)
+#endif
     {
         mge_vec3 c[4];
         emit_vertex tri[3];
@@ -5080,6 +5094,18 @@ static void vu1_flush(void)
     packet2_utils_vu_add_end_tag(pkt);
     SyncDCache(pkt->base, pkt->next); /* sem FlushCache total */
     dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 0);
+#ifdef MGE_REBIRTH
+    /* REBIRTH: espera o FLUSH+MSKPATH3(0) executar antes de
+     * liberar o proximo passe PATH3. Sem isso o pacote de
+     * estado da sombra (DATE/ZMSK/blend) podia ser mascarado
+     * e descartado enquanto os slots desenhavam com o TEST
+     * do passe opaco: nucleo empilhava sem DATE so na fase
+     * VU1 (blobs escuros mundo aberto, MAE ate 9,8; CPU com
+     * DATE aplicado ficava quase sem sombra). */
+    dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+    vu_inflight = 0;
+    return;
+#endif
     /* Overlap (conceito freak): nao espera o FLUSHA aqui.
      * EE monta o proximo material enquanto VU1/GIF drenam;
      * a espera acontece antes de reusar este pacote
@@ -5723,7 +5749,17 @@ static void sky_grad_vert(sprite_batch *batch, float x, float y,
         return;
     }
     color.r = r; color.g = g; color.b = b;
-    color.a = 0x80; color.q = 1.0f;
+    /* REBIRTH contrato alpha-FB: ceu alpha 127 (MSB=0, blend
+     * 127/128 ~ identico) p/ o DATE da sombra so passar onde
+     * ha receptor opaco (alpha 128). Legacy escrevia 0x80 e a
+     * sombra pintava cinza sobre o fundo onde o VU1 perdia
+     * cobertura do terreno. Alpha 0 apagava o ceu (blend As). */
+#ifdef MGE_REBIRTH
+    color.a = 127;
+#else
+    color.a = 0x80;
+#endif
+    color.q = 1.0f;
     a.x = (unsigned short)((GS_OX + x) * 16.0f);
     a.y = (unsigned short)((GS_OY + y) * 16.0f);
     a.z = 0;
@@ -6410,11 +6446,70 @@ int main(void)
         elapsed = 2.0f;
         menu_open = 0;
         overlay_on = 0;
+#ifdef MGE_REBIRTH
+        cfg_effects = 0;
+        cfg_shadows = 0;
+#elif defined(MGE_LAB_NOSHADOW)
+        cfg_effects = 1;
+        cfg_shadows = 0;
+#else
         cfg_effects = 1;
         cfg_shadows = 1;
+#endif
         cfg_fps_cap = 60;
         quality_level = 0;
+#if MGE_EQUIV_CAPTURE == 3
+        /* LAB CARRO (bug Maicon 12:15): camera orbitando o
+         * carro estacionado, 12 angulos, 30 CPU + 30 VU1 na
+         * mesma pose. Quadrados de textura/triangulo esticado
+         * dependentes de angulo so no VU1. */
+        {
+            long scene = (frame_count / 60) % 12;
+            float ang = (float)scene * 0.5235988f;
+            float vx = vehicle.position.x;
+            float vz = vehicle.position.z;
+            player.position.x = RM_DEMO_SPAWN_X;
+            player.position.z = RM_DEMO_SPAWN_Z;
+            player.position.y = rm_height(RM_DEMO_SPAWN_X,
+                                          RM_DEMO_SPAWN_Z);
+            yaw = ang;
+            pitch = -0.18f;
+            cam_pos = mge_vec3_make(
+                vx - sinf(yaw) * 6.5f,
+                vehicle.position.y + 2.2f,
+                vz + cosf(yaw) * 6.5f);
+            elapsed = 2.0f + (float)scene;
+            vu_enabled = ((frame_count / 30) % 2) != 0;
+        }
+#elif MGE_EQUIV_CAPTURE == 2
+        /* LAB MUNDO ABERTO (feedback Maicon 2026-12-31): a cena
+         * congelada nao representa o mundo aberto. 12 cenas do
+         * mapa real em movimento deterministico: cada cena dura
+         * 60 frames (30 CPU + 30 VU1, MESMA posicao/camera),
+         * boneco andando pela floresta, yaw girando, sombras
+         * ligadas. Marcador vermelho=CPU verde=VU1. */
+        {
+            long scene = (frame_count / 60) % 12;
+            float ang = (float)scene * 0.5235988f; /* 30 graus */
+            float px = RM_DEMO_SPAWN_X + sinf(ang) * 18.0f;
+            float pz = RM_DEMO_SPAWN_Z - cosf(ang) * 18.0f;
+            player.position.x = px;
+            player.position.z = pz;
+            player.position.y = rm_height(px, pz);
+            player_heading = ang;
+            player_phase = (float)scene * 0.7f;
+            yaw = ang + 0.6f;
+            pitch = -0.12f;
+            cam_pos = mge_vec3_make(
+                px - sinf(yaw) * 7.6f,
+                player.position.y + 3.4f,
+                pz + cosf(yaw) * 7.6f);
+            elapsed = 2.0f + (float)scene;
+            vu_enabled = ((frame_count / 30) % 2) != 0;
+        }
+#else
         vu_enabled = ((frame_count / 120) % 2) != 0;
+#endif
 #else
         elapsed += dt; if (elapsed > 3600.0f) elapsed -= 3600.0f;
 #endif
@@ -6880,7 +6975,12 @@ int main(void)
         b_flat.strip_seg_buf = NULL; b_flat.strip_seg_cap = 0; b_flat.vu_model = NULL; b_flat.vu_alpha = 0;
         b_env.slots = env_slots; b_env.count = 0;
         b_env.limit = ENV_CPU_SLOTS; b_env.textured = 1;
-        b_env.vu_verts = env_vu; b_env.vu_count = 0;
+#ifdef MGE_REBIRTH
+        b_env.vu_verts = NULL; /* compat: env/modelo textura CPU ate equivaler */
+#else
+        b_env.vu_verts = env_vu;
+#endif
+        b_env.vu_count = 0;
         b_env.vu_limit = 900; b_env.strip_start = -1;
         b_env.strip_seg_buf = NULL; b_env.strip_seg_cap = 0; b_env.vu_model = NULL; b_env.vu_alpha = 0;
         b_shadow.slots = shadow_slots; b_shadow.count = 0;
@@ -7229,10 +7329,23 @@ int main(void)
                 blend.color3 = BLEND_COLOR_DEST;
                 blend.fixed_alpha = 0;
                 q = draw_alpha_blending(q, 0, &blend);
+                /* REBIRTH sombra: DATE tambem na penumbra (sec6).
+                 * No mundo aberto a penumbra empilhava so na
+                 * fase VU1 (blobs escuros, MAE ate 9,8) e a CPU
+                 * ficava quase sem sombra; sem sombras MAE 0,06.
+                 * Anti-empilhamento completo: cada pixel de
+                 * receptor escurece uma vez, nos dois caminhos. */
+#ifdef MGE_REBIRTH
+                q = gs_ad(q, 0x47, (sec == 5 || sec == 6) ?
+                    ((1ULL << 14) | (1ULL << 15) |
+                     (1ULL << 16) | (2ULL << 17)) :
+                    sec >= 7 ?
+#else
                 q = gs_ad(q, 0x47, sec == 5 ?
                     ((1ULL << 14) | (1ULL << 15) |
                      (1ULL << 16) | (2ULL << 17)) :
                     sec >= 6 ?
+#endif
                     ((1ULL << 16) | (2ULL << 17)) :
                     (1ULL | (6ULL << 1) |
                      (1ULL << 16) | (2ULL << 17)));

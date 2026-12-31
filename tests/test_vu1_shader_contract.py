@@ -82,7 +82,7 @@ assert "cfg_fps_cap == 60 ? 16.67f : 33.33f" in MAIN
 assert "#if MGE_EQUIV_CAPTURE" in MAIN
 assert "vu_enabled = ((frame_count / 120) % 2) != 0;" in MAIN
 assert "elapsed = 2.0f;" in MAIN
-assert "MGE_EQUIV_CAPTURE=1" in (
+assert "MGE_EQUIV_CAPTURE=$(EQUIV)" in (
     ROOT / "Makefile.ps2").read_text(encoding="utf-8")
 
 # Regressoes 0484: caps nao sobrescrevem fill (VF15), loop modelo
@@ -122,3 +122,16 @@ assert VU1.count("mulx.x\tVF29, VF27, VF27x") == 2
 assert VU1.count("addz.x\tVF27, VF29, VF29z") == 2
 
 print("VU1 stable profile: opaque VU1 + alpha CPU + shadows OFF + 60 Hz target")
+
+# REBIRTH: microprograma novo com guarda clip exata e alpha 128;
+# compat sombras/efeitos off, env CPU, lab mundo aberto/carro.
+RB = (ROOT / "src/platform/ps2/rebirth_vu1.vsm").read_text(encoding="utf-8")
+assert RB.count("mulw.w\tVF17, VF21, VF00w") == 2
+assert "mulw.w\tVF20, VF21, VF00w" in RB
+assert RB.count("mulw.w\tVF23, VF16, VF00w") == 2
+assert "addw.w\tVF23, VF00, VF16w" not in RB
+assert "static int cfg_effects = 0;" in MAIN
+assert "b_env.vu_verts = NULL; /* compat" in MAIN
+assert "MGE_EQUIV_CAPTURE == 2" in MAIN
+assert "MGE_EQUIV_CAPTURE == 3" in MAIN
+print("test_vu1_shader_contract: OK (rebirth)")

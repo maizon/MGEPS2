@@ -1,0 +1,482 @@
+; MGEPS2 - microprograma VU1 de geometria do mundo (proprio).
+; Transformacao, clipping de guarda/ADC, Gouraud por vertice,
+; fog por distancia e STQ perspectivo de predios/rua/carro/props.
+; O EE so emite geometria/material e pre-checa near/far (triangulo
+; cruzando near/far cai no clipping CPU); o VU1 faz o resto e
+; dispara o GIF por XGKICK. Sem codigo/asset de terceiro.
+;
+; Loop POR VERTICE (strip de qualquer comprimento): VF05w =
+; n_vertices do lote (>=1; 0 sai direto p/ xgkick). code<0 no
+; vertice = ADC restart de strip, AO=|code| (lista: code>=0).
+;
+; Memoria de dados VU1 (qwords):
+;  0..3 VP (colunas)        4 escala xyz + n_vertices (int w)
+;  5 offset xyz + ADC(int)  6 camera xyz + fog_near_sq
+;  7 fog rgb + 1/faixa      8 sol xyz + wrap
+;  9 clamp min xyz         10 clamp max xyz
+; 11 luz base rgb + 0.5    12 hemi rgb + 0.42
+; 13 difusa rgb + 0.7246   14 fill rgb + 1
+; 15 tint rgb + 128        16 GIFtag packed ST/RGBAQ/XYZ2
+; 17..20 colunas da matriz modelo (mundo = M * local, w=1)
+; 21 caps Gouraud xyz [1.22,1.15,1.12] + flags w: 1 aplica modelo
+;    (mtir le w; pos antes do VP, normal pela 3x3, fog sobre pos_mundo);
+;    2 alpha/sombra; 0 mundo estatico. Teste 1x por lote.
+; 22.. por vertice (3 qwords, 48B): pos+u, normal+v, cor+code.
+; Saida em 512: GIFtag + STQ/RGBAQ/XYZ2 por vertice (max 163,
+; limitado pela entrada: (512-22)/3).
+;
+; Escalonamento dual-issue: cadeias clip/STQ/Gouraud/fog
+; intercaladas, FMAC (upper) pareado com LSU/int/loi (lower).
+; Latencias assumidas: FMAC e load = 4 ciclos ate o uso
+; dependente, mr32->upper = 3, loi->I = 1, ACC = 1 (cadeia
+; mula/madd), inteiro = 2, div+waitq antes do 1o uso de Q.
+; Mesmas ops/ordem aritmetica do original: luz/fog/clamp/
+; ADC/STQ inalterados.
+
+	.vu
+	.align 4
+	.global mge_vu1_world_start
+	.global mge_vu1_world_end
+mge_vu1_world_start:
+	NOP	lq	VF01, 0(VI00)
+	NOP	lq	VF02, 1(VI00)
+	NOP	lq	VF03, 2(VI00)
+	NOP	lq	VF04, 3(VI00)
+	NOP	lq	VF05, 4(VI00)
+	NOP	lq	VF06, 5(VI00)
+	NOP	lq	VF07, 6(VI00)
+	NOP	lq	VF08, 7(VI00)
+	NOP	lq	VF09, 8(VI00)
+	NOP	lq	VF10, 9(VI00)
+	NOP	lq	VF11, 10(VI00)
+	NOP	lq	VF12, 11(VI00)
+	NOP	lq	VF13, 12(VI00)
+	NOP	lq	VF14, 13(VI00)
+	NOP	lq	VF15, 14(VI00)
+	NOP	lq	VF16, 15(VI00)
+	NOP	lq	VF30, 16(VI00)
+	NOP	lq	VF20, 21(VI00)
+	NOP	fcset	0
+	NOP	mtir	VI03, VF05w
+	NOP	iaddiu	VI01, VI00, 22
+	NOP	iaddiu	VI02, VI00, 512
+	NOP	mtir	VI04, VF20w
+	NOP	sq	VF30, 0(VI02)
+	NOP	iaddiu	VI02, VI02, 1
+	NOP	loi	1
+	addi.xyzw	VF31, VF00, I	ibgtz	VI03, mge_vu1_have
+	NOP	iaddiu	VI07, VI00, 2
+	NOP	b	mge_vu1_done
+	NOP	NOP
+mge_vu1_have:
+	NOP	NOP
+	NOP	ibeq	VI04, VI07, mge_vu1_vert_alpha
+	NOP	NOP
+	NOP	ibgtz	VI04, mge_vu1_vert_model
+	NOP	NOP
+	NOP	b	mge_vu1_vert
+	NOP	NOP
+; --- loop mundo estatico (flags.w=0) ---
+mge_vu1_vert:
+	mulaw.w	ACC, VF31, VF16w	lq	VF18, 1(VI01)
+	maddw.w	VF23, VF00, VF00w	lq	VF17, 0(VI01)
+	sub.w	VF22, VF00, VF00	lq	VF19, 2(VI01)
+	NOP	loi	-0.62
+	muli.x	VF25, VF18, I	mr32.xyzw	VF24, VF18
+	sub.xyz	VF27, VF17, VF07	loi	0.30
+	muli.y	VF25, VF18, I	mr32.xyzw	VF24, VF24
+	mulx.x	VF24, VF18, VF09x	loi	-0.52
+	muly.y	VF29, VF18, VF09y	mr32.xyzw	VF20, VF17
+	mulz.z	VF28, VF18, VF09z	mr32.xyzw	VF20, VF20
+	addy.x	VF24, VF24, VF29y	NOP
+	addz.x	VF24, VF24, VF28z	NOP ; dot=n.sol (broadcast ACC somava nx*(sx+sy+sz))
+	muli.z	VF25, VF18, I	mr32.xyzw	VF20, VF20
+	mulax.x	ACC, VF31, VF25x	iaddi	VI03, VI03, -1
+	abs.w	VF30, VF19	loi	0.38
+	addi.x	VF24, VF24, I	iaddiu	VI01, VI01, 3
+	maddz.x	VF25, VF31, VF25z	NOP
+	mulx.x	VF29, VF27, VF27x	NOP
+	muly.y	VF28, VF27, VF27y	loi	0.7246
+	muli.x	VF24, VF24, I	NOP
+	mulz.z	VF29, VF27, VF27z	NOP
+	addy.x	VF29, VF29, VF28y	NOP
+	addz.x	VF27, VF29, VF29z	NOP ; dist2=dx2+dy2+dz2 (idem dot)
+	mulax.x	ACC, VF31, VF25x	NOP
+	maddy.x	VF25, VF31, VF25y	NOP
+	max.x	VF24, VF24, VF00	loi	0.42
+	muli.y	VF25, VF18, I	NOP
+	mulax.xyzw	ACC, VF01, VF17x	loi	225
+	subi.x	VF27, VF27, I	NOP
+	madday.xyzw	ACC, VF02, VF17y	loi	1
+	minii.x	VF24, VF24, I	NOP
+	maddaz.xyzw	ACC, VF03, VF17z	loi	0.5
+	addi.y	VF25, VF25, I	NOP
+	mulw.x	VF27, VF27, VF08w	NOP
+	mul.x	VF24, VF24, VF24	NOP
+	maddw.xyzw	VF21, VF04, VF00w	NOP
+	mulay.xyz	ACC, VF13, VF25y	NOP
+	maddw.xyz	VF23, VF12, VF00w	NOP
+	max.x	VF27, VF27, VF00	NOP
+	max.x	VF25, VF25, VF00	div	Q, VF00w, VF21w
+	mulax.xyz	ACC, VF14, VF24x	NOP
+	maddw.xyz	VF23, VF23, VF00w	loi	1
+	minii.x	VF27, VF27, I	NOP
+	mulax.xyz	ACC, VF15, VF25x	waitq
+	mulq.xyz	VF26, VF21, Q	NOP
+	maddw.xyz	VF23, VF23, VF00w	NOP
+	mul.x	VF28, VF27, VF27	NOP
+	sub.w	VF29, VF30, VF19	NOP
+	mul.xyz	VF26, VF26, VF05	NOP
+	NOP	lq	VF17, 21(VI00) ; caps em VF17: VF15 e o fill, nao sobrescrever
+	mul.xyz	VF23, VF23, VF16	NOP
+	mulx.x	VF29, VF28, VF27x	loi	16384
+	muli.w	VF29, VF29, I	NOP
+	add.xyz	VF26, VF26, VF06	loi	3
+	mini.xyz	VF23, VF23, VF17	NOP
+	mulw.xyz	VF23, VF23, VF30w	NOP
+	mulw.w	VF23, VF16, VF00w	NOP
+	muli.x	VF28, VF28, I	NOP
+; ADC kill de guarda (triangulo gigante): clip escalado
+; x*0,6/y*0,45/z*0,9 => guarda 1,67x/2,22y/1,11z; fcand 0x3FFFF (destino fixo VI01: ponteiro salvo em VI06)
+; = atual + anterior + 3o vertice do triangulo
+; termina aqui). Vertice atras do near/fora da guarda mata
+; o triangulo via ADC em vez de clamp deformar na tela.
+	NOP	loi	0.6
+	muli.x	VF17, VF21, I	NOP
+	mulw.w	VF17, VF21, VF00w	loi	0.45
+	muli.y	VF17, VF21, I	NOP
+	NOP	loi	0.9
+	muli.z	VF17, VF21, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	clipw.xyz	VF17, VF17	NOP
+	NOP	NOP
+	NOP	iadd	VI06, VI01, VI00
+	NOP	NOP
+; margem latencia flag clip (leitura sem interlock): fcand
+; a +6 do clipw; a +4 pode ler flag do vertice anterior no
+; PS2 real e o ADC kill atrasa 1 vertice = triangulo gigante.
+	NOP	NOP
+	NOP	NOP
+	NOP	fcand	VI01, 0x3FFFF
+	NOP	NOP
+	NOP	iadd	VI05, VI01, VI00
+	NOP	iadd	VI01, VI06, VI00
+	NOP	mfir.w	VF17, VI05
+	NOP	NOP
+	NOP	NOP
+	itof0.w	VF17, VF17	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	loi	1
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	loi	32768
+	NOP	NOP
+	NOP	NOP
+	muli.w	VF17, VF17, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	max.w	VF29, VF29, VF17	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	add.w	VF26, VF29, VF00	loi	-2
+	muli.x	VF29, VF29, I	NOP
+	mul.xyz	VF23, VF19, VF23	NOP
+	max.xyz	VF26, VF26, VF10	NOP
+	add.y	VF20, VF24, VF00	NOP
+	add.x	VF27, VF28, VF29	NOP
+	sub.xyz	VF28, VF08, VF23	NOP
+	mini.xyz	VF26, VF26, VF11	NOP
+	mulq.xy	VF22, VF20, Q	NOP
+	addq.z	VF22, VF00, Q	NOP
+	mulax.xyz	ACC, VF28, VF27x	NOP
+	maddw.xyz	VF23, VF23, VF00w	NOP
+	ftoi0.z	VF26, VF26	NOP
+	ftoi4.xy	VF26, VF26	sq	VF22, 0(VI02)
+	ftoi0.w	VF26, VF26	NOP
+	max.xyz	VF23, VF23, VF00	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	loi	255
+	minii.xyz	VF23, VF23, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	ftoi0.xyzw	VF23, VF23	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	sq	VF23, 1(VI02)
+	NOP	sq	VF26, 2(VI02)
+	NOP	iaddiu	VI02, VI02, 3
+	NOP	ibgtz	VI03, mge_vu1_vert
+	NOP	NOP
+	NOP	b	mge_vu1_done
+	NOP	NOP
+; --- loop com modelo/skinning (flags.w=1) ---
+mge_vu1_vert_model:
+	mulaw.w	ACC, VF31, VF16w	lq	VF21, 17(VI00)
+	maddw.w	VF23, VF00, VF00w	lq	VF18, 1(VI01)
+	NOP	lq	VF22, 18(VI00)
+	NOP	lq	VF24, 19(VI00)
+	NOP	lq	VF26, 20(VI00)
+	mulax.xyz	ACC, VF21, VF18x	lq	VF17, 0(VI01)
+	madday.xyz	ACC, VF22, VF18y	lq	VF19, 2(VI01)
+	maddz.xyz	VF18, VF24, VF18z	iaddiu	VI01, VI01, 3
+	NOP	iaddi	VI03, VI03, -1
+	mulax.xyzw	ACC, VF21, VF17x	NOP
+	madday.xyzw	ACC, VF22, VF17y	loi	-0.62
+	muli.x	VF25, VF18, I	NOP
+	maddaz.xyzw	ACC, VF24, VF17z	loi	-0.52
+	muli.z	VF25, VF18, I	mr32.xyzw	VF24, VF18
+	maddw.xyz	VF17, VF26, VF00w	mr32.xyzw	VF24, VF24
+	mulx.x	VF24, VF18, VF09x	loi	0.30
+	muly.y	VF29, VF18, VF09y	NOP
+	mulz.z	VF28, VF18, VF09z	NOP
+	addy.x	VF24, VF24, VF29y	NOP
+	addz.x	VF24, VF24, VF28z	NOP ; dot=n.sol (idem mundo)
+	mulax.x	ACC, VF31, VF25x	mr32.xyzw	VF20, VF17
+	maddz.x	VF25, VF31, VF25z	mr32.xyzw	VF20, VF20
+	sub.xyz	VF27, VF17, VF07	mr32.xyzw	VF20, VF20
+	muli.y	VF25, VF18, I	NOP
+	abs.w	VF30, VF19	loi	0.38
+	mulax.x	ACC, VF31, VF25x	NOP
+	addi.x	VF24, VF24, I	NOP
+	maddy.x	VF25, VF31, VF25y	NOP
+	mulx.x	VF29, VF27, VF27x	loi	0.42
+	muli.y	VF25, VF18, I	NOP
+	muly.y	VF28, VF27, VF27y	loi	0.7246
+	muli.x	VF24, VF24, I	NOP
+	mulz.z	VF29, VF27, VF27z	loi	0.5
+	addy.x	VF29, VF29, VF28y	NOP
+	addz.x	VF27, VF29, VF29z	NOP ; dist2 (idem mundo)
+	addi.y	VF25, VF25, I	NOP
+	max.x	VF25, VF25, VF00	NOP
+	max.x	VF24, VF24, VF00	loi	225
+	subi.x	VF27, VF27, I	NOP
+	mulay.xyz	ACC, VF13, VF25y	NOP
+	maddw.xyz	VF23, VF12, VF00w	loi	1
+	minii.x	VF24, VF24, I	NOP
+	mulw.x	VF27, VF27, VF08w	NOP
+	mulax.xyzw	ACC, VF01, VF17x	NOP
+	madday.xyzw	ACC, VF02, VF17y	NOP
+	mul.x	VF24, VF24, VF24	NOP
+	max.x	VF27, VF27, VF00	NOP
+	maddaz.xyzw	ACC, VF03, VF17z	NOP
+	maddw.xyzw	VF21, VF04, VF00w	NOP
+	mulax.xyz	ACC, VF14, VF24x	loi	1
+	maddw.xyz	VF23, VF23, VF00w	NOP
+	mulax.xyz	ACC, VF15, VF25x	NOP
+	minii.x	VF27, VF27, I	div	Q, VF00w, VF21w
+	sub.w	VF29, VF30, VF19	NOP
+	maddw.xyz	VF23, VF23, VF00w	waitq
+	mulq.xyz	VF26, VF21, Q	NOP
+	mul.x	VF28, VF27, VF27	loi	16384
+	add.y	VF20, VF24, VF00	NOP
+	NOP	lq	VF17, 21(VI00) ; caps em VF17: VF15 e o fill, nao sobrescrever
+	mul.xyz	VF23, VF23, VF16	NOP
+	mul.xyz	VF26, VF26, VF05	NOP
+	mulx.x	VF29, VF28, VF27x	NOP
+	muli.w	VF29, VF29, I	NOP
+	mini.xyz	VF23, VF23, VF17	NOP
+	mulw.xyz	VF23, VF23, VF30w	loi	3
+	mulw.w	VF23, VF16, VF00w	NOP
+	muli.x	VF28, VF28, I	NOP
+	add.xyz	VF26, VF26, VF06	loi	-2
+	muli.x	VF29, VF29, I	NOP
+	mul.xyz	VF23, VF19, VF23	NOP
+; ADC kill de guarda (triangulo gigante): clip escalado
+; x*0,6/y*0,45/z*0,9 => guarda 1,67x/2,22y/1,11z; fcand 0x3FFFF (destino fixo VI01: ponteiro salvo em VI06)
+; = atual + anterior + 3o vertice do triangulo
+; termina aqui). Vertice atras do near/fora da guarda mata
+; o triangulo via ADC em vez de clamp deformar na tela.
+	NOP	loi	0.6
+	muli.x	VF17, VF21, I	NOP
+	mulw.w	VF17, VF21, VF00w	loi	0.45
+	muli.y	VF17, VF21, I	NOP
+	NOP	loi	0.9
+	muli.z	VF17, VF21, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	clipw.xyz	VF17, VF17	NOP
+	NOP	NOP
+	NOP	iadd	VI06, VI01, VI00
+	NOP	NOP
+; margem latencia flag clip (leitura sem interlock): fcand
+; a +6 do clipw; a +4 pode ler flag do vertice anterior no
+; PS2 real e o ADC kill atrasa 1 vertice = triangulo gigante.
+	NOP	NOP
+	NOP	NOP
+	NOP	fcand	VI01, 0x3FFFF
+	NOP	NOP
+	NOP	iadd	VI05, VI01, VI00
+	NOP	iadd	VI01, VI06, VI00
+	NOP	mfir.w	VF17, VI05
+	NOP	NOP
+	NOP	NOP
+	itof0.w	VF17, VF17	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	loi	1
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	loi	32768
+	NOP	NOP
+	NOP	NOP
+	muli.w	VF17, VF17, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	max.w	VF29, VF29, VF17	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	add.w	VF26, VF29, VF00	NOP
+	max.xyz	VF26, VF26, VF10	NOP
+	add.x	VF27, VF28, VF29	NOP
+	sub.xyz	VF28, VF08, VF23	NOP
+	mulq.xy	VF22, VF20, Q	NOP
+	mini.xyz	VF26, VF26, VF11	NOP
+	addq.z	VF22, VF00, Q	NOP
+	mulax.xyz	ACC, VF28, VF27x	NOP
+	maddw.xyz	VF23, VF23, VF00w	NOP
+	sub.w	VF22, VF00, VF00	NOP
+	ftoi4.xy	VF26, VF26	NOP
+	ftoi0.z	VF26, VF26	NOP
+	max.xyz	VF23, VF23, VF00	NOP
+	ftoi0.w	VF26, VF26	sq	VF22, 0(VI02)
+	NOP	NOP
+	NOP	loi	255
+	minii.xyz	VF23, VF23, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	ftoi0.xyzw	VF23, VF23	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	sq	VF23, 1(VI02)
+	NOP	sq	VF26, 2(VI02)
+	NOP	iaddiu	VI02, VI02, 3
+	NOP	ibgtz	VI03, mge_vu1_vert_model
+	NOP	NOP
+	NOP	b	mge_vu1_done
+	NOP	NOP
+; --- loop alpha/sombra (flags.w=2): sistema de sombras VU1 ---
+; EE emite so o disco (centro alpha, borda 0); VU1 transforma,
+; clipa na guarda (ADC kill) e escreve RGBAQ com alpha por
+; vertice (code = alpha/128). Sem Gouraud/fog: cor e a do
+; vertice (azul-cinza de ceu), alpha interpola no GS.
+mge_vu1_vert_alpha:
+	NOP	lq	VF17, 0(VI01)
+	NOP	lq	VF19, 2(VI01)
+	NOP	iaddiu	VI01, VI01, 3
+	NOP	iaddi	VI03, VI03, -1
+	NOP	NOP
+	NOP	NOP
+	mulax.xyzw	ACC, VF01, VF17x	NOP
+	madday.xyzw	ACC, VF02, VF17y	NOP
+	maddaz.xyzw	ACC, VF03, VF17z	NOP
+	maddw.xyzw	VF21, VF04, VF00w	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	div	Q, VF00w, VF21w
+	NOP	loi	0.6
+	muli.x	VF20, VF21, I	NOP
+	NOP	loi	0.45
+	muli.y	VF20, VF21, I	NOP
+	NOP	loi	0.9
+	muli.z	VF20, VF21, I	NOP
+	mulw.w	VF20, VF21, VF00w	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	clipw.xyz	VF20, VF20	NOP
+	NOP	NOP
+	NOP	iadd	VI06, VI01, VI00
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	fcand	VI01, 0x3FFFF
+	NOP	NOP
+	NOP	iadd	VI05, VI01, VI00
+	NOP	iadd	VI01, VI06, VI00
+	NOP	mfir.w	VF28, VI05
+	NOP	waitq
+	NOP	NOP
+	NOP	NOP
+	mulq.xyz	VF26, VF21, Q	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	mul.xyz	VF26, VF26, VF05	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	add.xyz	VF26, VF26, VF06	NOP
+	itof0.w	VF28, VF28	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	loi	32768
+	muli.w	VF28, VF28, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	add.w	VF26, VF28, VF00	NOP
+	add.xyz	VF23, VF19, VF00	NOP
+	NOP	loi	128
+	muli.w	VF23, VF19, I	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	minii.w	VF23, VF23, I	NOP
+	max.xyz	VF23, VF23, VF00	NOP
+	sub.xy	VF22, VF00, VF00	NOP
+	addq.z	VF22, VF00, Q	NOP
+	sub.w	VF22, VF00, VF00	NOP
+	max.xyz	VF26, VF26, VF10	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	mini.xyz	VF26, VF26, VF11	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	ftoi4.xy	VF26, VF26	NOP
+	ftoi0.z	VF26, VF26	NOP
+	ftoi0.w	VF26, VF26	NOP
+	ftoi0.xyzw	VF23, VF23	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	sq	VF22, 0(VI02)
+	NOP	sq	VF23, 1(VI02)
+	NOP	sq	VF26, 2(VI02)
+	NOP	iaddiu	VI02, VI02, 3
+	NOP	ibgtz	VI03, mge_vu1_vert_alpha
+	NOP	NOP
+	NOP	b	mge_vu1_done
+	NOP	NOP
+mge_vu1_done:
+	NOP	iaddiu	VI02, VI00, 512
+	NOP	NOP
+	NOP	xgkick	VI02
+	NOP	NOP
+	NOP[E]	NOP
+	NOP	NOP
+mge_vu1_world_end:
