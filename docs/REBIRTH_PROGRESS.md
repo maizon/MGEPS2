@@ -85,3 +85,10 @@
   lab mundo aberto MAE inalterado 0,013-0,068.
 - ELF jogavel direto (sem ISO), nome unico serie_data-hora_
   hash6: MGEPS2_RBJOG_20261231-1225_5a8737.elf.
+- MARCO validado no aparelho do Maicon 12:27:
+  MGEPS2_RBJOG_20261231-1225_5a8737.elf — "Testei e bugs
+  sumiram quase todos". Defeitos angulo do carro/modelos/
+  chao praticamente resolvidos na jogavel pos-LABCAR.
+  Resíduo: aguardando ele dizer o que restou (um por vez).
+  Proximo: equilibrar EE 50-60% x VU 10% (medido por ele),
+  so depois efeitos um por um provados.
