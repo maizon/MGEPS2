@@ -50,6 +50,8 @@ jobs:
           echo "PS2DEV=$PS2DEV"
           "$PS2DEV/ee/bin/mips64r5900el-ps2-elf-gcc" --version
           "$PS2DEV/dvp/bin/dvp-as" --version
+      - name: Install build utilities in the minimal toolchain image
+        run: apk add --no-cache build-base python3
       - name: Clean PS2 build outputs
         run: rm -rf build
       - name: Assemble VU1 and build EE ELF, game data and OPL ISO
@@ -59,7 +61,6 @@ jobs:
           test -s build/mgeps2.elf
           test -s build/vu1_transform.o
           test -s build/MGES_001.00.MGEPS2.iso
-          file build/mgeps2.elf build/vu1_transform.o build/MGES_001.00.MGEPS2.iso
       - name: Upload PS2 build artifacts
         uses: actions/upload-artifact@v4
         with:
