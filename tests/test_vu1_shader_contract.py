@@ -15,6 +15,16 @@ assert "q[7].f[3] = 1.0f / 16125.0f;" in MAIN
 assert VU1.count("loi\t4900") == 2
 assert "loi\t2025" not in VU1
 
+# Opaque VU1 vertices must write alpha=128 (MSB set), as CPU does.
+# VF15.w is the fill-light coefficient (1.0); alpha lives in VF16.w.
+assert VU1.count("addw.w\tVF23, VF00, VF16w") == 2
+assert "addw.w\tVF23, VF00, VF15w" not in VU1
+
+# VU1 must clamp tinted light coefficients to the same RGB limits
+# used by shade_rgb() on the CPU path.
+for immediate in ("loi\t1.22", "loi\t1.15", "loi\t1.12"):
+    assert VU1.count(immediate) == 2
+
 # CPU fallback deve sombrear alpha=128 como AO cheio, igual ao VU1.
 assert "if (alpha >= 128)" in MAIN
 assert "float ao = alpha == 128 ? 1.0f :" in MAIN
