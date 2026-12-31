@@ -1526,7 +1526,7 @@ typedef struct {
 static unsigned long long ground_slots[24000] __attribute__((aligned(16)));
 static unsigned long long road_slots[6000] __attribute__((aligned(16)));
 static unsigned long long build_slots[22000] __attribute__((aligned(16)));
-static unsigned long long flat_slots[24000] __attribute__((aligned(16)));
+static unsigned long long flat_slots[120000] __attribute__((aligned(16)));
 static unsigned long long env_slots[3000] __attribute__((aligned(16)));
 static unsigned long long alpha_slots[5000] __attribute__((aligned(16)));
 static unsigned long long shadow_slots[3000] __attribute__((aligned(16))); /* nucleo sombra DATE */
@@ -1544,7 +1544,7 @@ struct emit_vertex {
 static emit_vertex ground_vu[24576]; /* 0275 folhagem+terreno */ /* 0210 terreno fino aneis LOD */ /* terreno/praca/rua mapa real texturizado */
 static emit_vertex road_vu[1800];
 static emit_vertex build_vu[6600];
-static emit_vertex flat_vu[12288]; /* flat + boneco em strip (~3k verts) */
+static emit_vertex flat_vu[57344]; /* floresta inteira flat + boneco: 0444 estourava 36864 e sumia geometria */
 static emit_vertex env_vu[900];
 static emit_vertex alpha_vu[6144]; /* penumbra/alpha VU1 */
 static emit_vertex shadow_vu[4096]; /* nucleo sombra VU1 (DATE) */
@@ -1758,6 +1758,29 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             }
         }
         have_clip = 0; /* pcz nao calculado: CPU recalcula (raro) */
+        if (!ok) {
+            /* Rejeicao barata com o clip ja calculado: triangulo
+             * INTEIRO fora (atras, alem do far ou alem da guarda
+             * lateral) nao precisa retransformar escalar nem do
+             * Sutherland de 6 planos -- era o caminho EE mais
+             * caro p/ a fracao grande de tris estaticos fora do
+             * frustum (culling de celula e grosseiro). So rejeita
+             * com certeza geometrica: lateral exige cw>0 nos 3. */
+            if ((pcw[0] <= 0.0f && pcw[1] <= 0.0f && pcw[2] <= 0.0f) ||
+                (pcw[0] > 115.0f && pcw[1] > 115.0f &&
+                 pcw[2] > 115.0f))
+                return;
+            if (pcw[0] > 0.35f && pcw[1] > 0.35f && pcw[2] > 0.35f &&
+                ((pcx[0] < -1.15f * pcw[0] && pcx[1] < -1.15f * pcw[1] &&
+                  pcx[2] < -1.15f * pcw[2]) ||
+                 (pcx[0] > 1.15f * pcw[0] && pcx[1] > 1.15f * pcw[1] &&
+                  pcx[2] > 1.15f * pcw[2]) ||
+                 (pcy[0] < -1.15f * pcw[0] && pcy[1] < -1.15f * pcw[1] &&
+                  pcy[2] < -1.15f * pcw[2]) ||
+                 (pcy[0] > 1.15f * pcw[0] && pcy[1] > 1.15f * pcw[1] &&
+                  pcy[2] > 1.15f * pcw[2])))
+                return;
+        }
         if (ok && batch->vu_count + 3 <= batch->vu_limit) {
             batch->vu_verts[batch->vu_count++] = tri[0];
             batch->vu_verts[batch->vu_count++] = tri[1];
@@ -3172,7 +3195,7 @@ static void vehicle_update_circuit(float dt)
                                       9.0f);
 }
 
-/* Definido em realmap_demo.h (incluido adiante). */
+/* Definido em forest_demo.h (incluido adiante). */
 static float rm_shadow_receiver_y(float x, float z, void *ctx);
 
 static void emit_vehicle(batch_t *batch, batch_t *batch_env,
@@ -4753,8 +4776,9 @@ static void emit_props(batch_t *batch, batch_t *batch_alpha,
     }
 }
 
-/* Cena demo de mapa real (modulo separado da engine). */
-#include "realmap_demo.h"
+/* Cena LOW POLY FOREST: terreno anterior apagado, mapa do
+ * Maicon assado (tools/forest_bake.py). Modulo separado. */
+#include "forest_demo.h"
 
 /* Caixas-obstaculo e barreiras do limite do mundo (flat). */
 static void emit_obstacles(batch_t *batch, const mge_mat4 *vp,
@@ -5078,9 +5102,12 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
             /* a<128 fora de restart ADC e alpha vazado p/ batch
              * opaco: (a-128)/127 negativo virava AO negativo =
              * triangulo preto no VU1. Satura p/ AO cheio. */
-            q0[2].f[3] = batch->vu_alpha ? v->a / 128.0f :
+            /* Multiplicacao, nao divisao: div FPU e a operacao
+             * mais lenta do loop quente (~16 mil/frame aqui). */
+            q0[2].f[3] = batch->vu_alpha ? v->a * (1.0f / 128.0f) :
                 (strip_mode && v->a == 0) ? -1.0f :
-                (v->a <= 128) ? 1.0f : (v->a - 128) / 127.0f;
+                (v->a <= 128) ? 1.0f :
+                (v->a - 128) * (1.0f / 127.0f);
         }
         if (vu_inflight) { /* nao reseta pacote em DMA (overlap) */
             dma_channel_wait(DMA_CHANNEL_VIF1, 0);
@@ -5120,6 +5147,16 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         /* Double-buffer EE: empacotou este lote enquanto o
          * anterior rodava; espera so antes de sobrescrever DMEM. */
         if (vu_inflight) dma_channel_wait(DMA_CHANNEL_VIF1, 0);
+        /* UNPACK e REF: o DMA le vu_input direto da RAM, sem
+         * copiar p/ o pacote. Sem SyncDCache do range usado, o
+         * DMA lia linhas velhas (DCache write-back do EE nao e
+         * snooped pelo DMA): cabecalho/vertices do lote anterior
+         * ou lixo -- geometria sumindo/triangulo errado com VU
+         * ligado, pior que CPU, mascarado no PCSX2 e exposto no
+         * ARMSX2/PS2 real. Mesmo cuidado ja existia nos slots
+         * CPU (SyncDCache antes do REF do GIF); faltava aqui.
+         * Range = cabecalho 22q + vertices do lote. */
+        SyncDCache(vu_input, vu_input + 22 + count * 3);
         dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 1);
         vu_inflight = 1;
         vu_stage ^= 1;
@@ -5876,7 +5913,7 @@ int main(void)
     mge_world_grid grid;
     mge_hud_layout hud;
     mge_vec3 cam_pos = mge_vec3_make(-9.6f, 2.9f, -32.0f);
-    float yaw = 3.14159265f, pitch = -0.035f; /* 0265 ceu no quadro */ /* demo real: praca+cidade ao sul */
+    float yaw = 0.0f, pitch = -0.035f; /* floresta: casa ao norte */
     float angle_y = 0.0f, angle_x = 0.4f, speed = 0.02f;
     int current = 0;
     int overlay_on = 0; /* 0206 monitor FPS OFF: overlay fazia finish+wait/frame; Select religa */
@@ -5944,13 +5981,13 @@ int main(void)
     mge_character_init(&player, mge_vec3_make(RM_DEMO_SPAWN_X,
         rm_height(RM_DEMO_SPAWN_X, RM_DEMO_SPAWN_Z), RM_DEMO_SPAWN_Z));
     player_ready = 1;
-    player_heading = 3.14159265f; /* olhando p/ sul (cidade) */
-    vehicle.position = mge_vec3_make(RM_DEMO_SPAWN_X - 7.5f,
-        rm_height(RM_DEMO_SPAWN_X - 7.5f, RM_DEMO_SPAWN_Z + 9.0f),
-        RM_DEMO_SPAWN_Z + 9.0f);
+    player_heading = 0.0f; /* olhando p/ norte (casa) */
+    vehicle.position = mge_vec3_make(RM_DEMO_SPAWN_X + 6.0f,
+        rm_height(RM_DEMO_SPAWN_X + 6.0f, RM_DEMO_SPAWN_Z + 3.0f),
+        RM_DEMO_SPAWN_Z + 3.0f);
     vehicle_ever_driven = 1; /* estacionado, sem circuito procedural */
     cam_pos = mge_vec3_make(RM_DEMO_SPAWN_X,
-        rm_height(RM_DEMO_SPAWN_X, RM_DEMO_SPAWN_Z) + 2.65f, RM_DEMO_SPAWN_Z - 6.4f);
+        rm_height(RM_DEMO_SPAWN_X, RM_DEMO_SPAWN_Z) + 2.65f, RM_DEMO_SPAWN_Z + 6.4f);
     mge_race_init(&race);
     cones_init();
     peds_init();
@@ -6188,25 +6225,24 @@ int main(void)
                         else if (menu_cat == 1 && menu_item == 2)
                             overlay_on = overlay_on == 1 ? 2 : overlay_on == 2 ? 0 : 1;
                         else if (menu_cat == 1 && menu_item == 3) {
-                            cfg_real_map = !cfg_real_map;
-                            if (cfg_real_map) {
+                            cfg_real_map = 1; /* floresta e o unico mapa */
+                            {
                                 mge_character_init(&player,
                                     mge_vec3_make(RM_DEMO_SPAWN_X,
                                         rm_height(RM_DEMO_SPAWN_X, RM_DEMO_SPAWN_Z),
                                         RM_DEMO_SPAWN_Z));
                                 vehicle.position = mge_vec3_make(
-                                    RM_DEMO_SPAWN_X - 7.5f,
-                                    rm_height(RM_DEMO_SPAWN_X - 7.5f,
-                                              RM_DEMO_SPAWN_Z + 9.0f),
-                                    RM_DEMO_SPAWN_Z + 9.0f);
+                                    RM_DEMO_SPAWN_X + 6.0f,
+                                    rm_height(RM_DEMO_SPAWN_X + 6.0f,
+                                              RM_DEMO_SPAWN_Z + 3.0f),
+                                    RM_DEMO_SPAWN_Z + 3.0f);
                                 vehicle_ever_driven = 1;
                                 vehicle_driving = 0;
-                                yaw = 3.14159265f;
-                                player_heading = 3.14159265f;
+                                yaw = 0.0f;
+                                player_heading = 0.0f;
                             }
                             snprintf(menu_msg, sizeof(menu_msg),
-                                cfg_real_map ? "MAPA REAL CRATO ON"
-                                             : "BASELINE PROCEDURAL");
+                                     "LOW POLY FOREST");
                         }
                         else if (menu_cat == 2 && menu_item == 0)
                             cfg_fps_cap = cfg_fps_cap == 30 ? 60 : 30;
@@ -6645,8 +6681,13 @@ int main(void)
             mge_quality_detail_scale(quality_level);
         prim_tex.antialiasing = DRAW_DISABLE; /* 0396 AA1 GS desenhava linhas diagonais entre postes (0392); AA fica no DIMX/grade */
         prim_flat.antialiasing = prim_tex.antialiasing;
-        vu_world_enabled = (vu_ready && vu_enabled &&
-                            frame_count > 60);
+        /* Sem gate de frames: o antigo frame_count > 60 rodava
+         * ~5 s em CPU (top) e ligava o VU1 de uma vez -- era a
+         * transicao que o Maicon via como "buga depois de 5 s".
+         * VU1 vale desde o 1o frame (microprograma ja subiu e
+         * foi esperado em vu1_init); se o caminho VU1 estiver
+         * certo, nao ha transicao visivel nenhuma. */
+        vu_world_enabled = (vu_ready && vu_enabled);
         vu_world_verts = 0;
         vu_world_tris = 0;
         vu_cpu_clip_tris = 0;
@@ -6676,9 +6717,9 @@ int main(void)
         b_build.vu_limit = 6600; b_build.strip_start = -1;
         b_build.strip_seg_buf = build_strip_segs; b_build.strip_seg_cap = 2048; b_build.vu_model = NULL; b_build.vu_alpha = 0;
         b_flat.slots = flat_slots; b_flat.count = 0;
-        b_flat.limit = 24000; b_flat.textured = 0;
+        b_flat.limit = 120000; b_flat.textured = 0;
         b_flat.vu_verts = flat_vu; b_flat.vu_count = 0;
-        b_flat.vu_limit = 12288; b_flat.strip_start = -1;
+        b_flat.vu_limit = 57344; b_flat.strip_start = -1;
         b_flat.strip_seg_buf = NULL; b_flat.strip_seg_cap = 0; b_flat.vu_model = NULL; b_flat.vu_alpha = 0;
         b_env.slots = env_slots; b_env.count = 0;
         b_env.limit = 3000; b_env.textured = 1;
@@ -6706,7 +6747,8 @@ int main(void)
         b_glow.vu_alpha = 1;
         emit_vehicle(&b_flat, &b_env, &b_alpha, &b_glow, &vp, cam_pos,
                      cfg_real_map ? rm_shadow_receiver_y : NULL);
-        emit_backdrop(&b_flat, &vp, cam_pos, !cfg_real_map); /* real: so Chapada */
+        /* sem backdrop: horizonte e o proprio mapa (montanhas
+         * da floresta + fog), nada do terreno antigo. */
         if (cfg_real_map) {
             emit_real_map(&b_ground, &b_road, &b_build, &b_flat,
                           &b_alpha, &vp, cam_pos, elapsed);
@@ -7174,7 +7216,7 @@ int main(void)
             static const char *cats[4] = {"JOGO","GRAFICOS","FPS","CONTROLES"};
             const char *items[4][4] = {
                 {"CONTINUAR","SALVAR","CARREGAR","REINICIAR"},
-                {"EFEITOS","SOMBRAS","HUD","MAPA REAL CRATO"},
+                {"EFEITOS","SOMBRAS","HUD","LOW POLY FOREST"},
                 {"LIMITE FPS","VU1 HARDWARE","PROFILER",""},
                 {"ESQ ANDA DIR CAMERA X PULA QUAD BATE TRI CARRO R1 CORRE","","",""}};
             dma_wait_fast(); q = packet->data;
