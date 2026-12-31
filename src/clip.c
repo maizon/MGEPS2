@@ -10,7 +10,9 @@
 static int finite_vertex(const mge_gclip_vertex *v)
 {
     return isfinite(v->position.x) && isfinite(v->position.y) &&
-           isfinite(v->position.z) && isfinite(v->u) && isfinite(v->v) &&
+           isfinite(v->position.z) && isfinite(v->normal.x) &&
+           isfinite(v->normal.y) && isfinite(v->normal.z) &&
+           isfinite(v->u) && isfinite(v->v) &&
            isfinite(v->r) && isfinite(v->g) && isfinite(v->b) &&
            isfinite(v->a) && isfinite(v->fog);
 }
@@ -67,6 +69,9 @@ static mge_gclip_vertex cut_vertex(const mge_gclip_vertex *a,
     out.position.x = lerp(a->position.x, b->position.x, t);
     out.position.y = lerp(a->position.y, b->position.y, t);
     out.position.z = lerp(a->position.z, b->position.z, t);
+    out.normal.x = lerp(a->normal.x, b->normal.x, t);
+    out.normal.y = lerp(a->normal.y, b->normal.y, t);
+    out.normal.z = lerp(a->normal.z, b->normal.z, t);
     out.u = lerp(a->u, b->u, t);
     out.v = lerp(a->v, b->v, t);
     out.r = lerp(a->r, b->r, t);
