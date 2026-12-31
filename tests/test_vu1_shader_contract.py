@@ -19,6 +19,20 @@ assert "loi\t2025" not in VU1
 assert "if (alpha >= 128)" in MAIN
 assert "float ao = alpha == 128 ? 1.0f :" in MAIN
 
+# O clipping precisa preservar normais Gouraud e AO por vertice.
+assert "gin[i].normal = tri[i].normal;" in MAIN
+assert "v.normal = gv->normal;" in MAIN
+assert "out.normal.x = lerp(a->normal.x, b->normal.x, t);" in (
+    ROOT / "src/clip.c"
+).read_text(encoding="utf-8")
+
+# Saturacao do coletor VU1 e segmentos rejeitados devem cair no CPU,
+# nunca desaparecer silenciosamente da cena.
+assert "Coletor VU1 cheio: continua no caminho CPU abaixo." in MAIN
+assert "for (j = run_start; j < i; j++)" in MAIN
+assert "for (j = run_start; j + 2 < n; j++)" in MAIN
+assert "batch_drop_tris += i - run_start" not in MAIN
+
 # Os dois caminhos opacos (estatico e modelo) usam o mesmo fog.
 assert VU1.count("loi\t4900") == 2
 
