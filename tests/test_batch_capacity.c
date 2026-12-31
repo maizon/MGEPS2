@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include "mgeps2/batch_capacity.h"
 
 int main(void)
@@ -21,5 +22,10 @@ int main(void)
     assert(!mge_batch_capacity_fits(0, 24, 0, 1));
     assert(!mge_batch_capacity_fits(0, 24, 3, -1));
     assert(!mge_batch_capacity_fits(0, 24, 3, 2147483647));
+    assert(mge_batch_float_valid(0.0f));
+    assert(mge_batch_float_valid(-1.0e20f));
+    assert(!mge_batch_float_valid(NAN));
+    assert(!mge_batch_float_valid(INFINITY));
+    assert(!mge_batch_float_valid(-INFINITY));
     return 0;
 }
