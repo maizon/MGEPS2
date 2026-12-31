@@ -2011,17 +2011,10 @@ static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
     if (!vu_world_enabled || batch->vu_verts == NULL || n < 3 ||
         n > VU_WORLD_MAX_VERTS || batch->strip_seg_buf == NULL)
         return 0;
-    if (batch->strip_start < 0) {
-        batch->strip_start = batch->vu_count;
-        batch->strip_segs = batch->strip_seg_buf;
-        batch->strip_seg_count = 0;
-    }
-    if (batch->strip_seg_count < 0 ||
-        batch->strip_seg_count >= batch->strip_seg_cap ||
-        !mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, n))
+    if (!mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, n))
         return 0;
-    /* Validate the whole strip before changing vu_count: a bad
-     * vertex must not leave a partial, unregistered strip tail. */
+    /* Validate the whole strip before changing either strip metadata
+     * or vu_count: a bad vertex must leave the collector untouched. */
     for (i = 0; i < n; i++) {
         const emit_vertex *v = &verts[i];
         if (!mge_batch_float_valid(v->pos.x) ||
@@ -2034,6 +2027,14 @@ static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
             !mge_batch_float_valid(v->normal.z))
             return 0;
     }
+    if (batch->strip_start < 0) {
+        batch->strip_start = batch->vu_count;
+        batch->strip_segs = batch->strip_seg_buf;
+        batch->strip_seg_count = 0;
+    }
+    if (batch->strip_seg_count < 0 ||
+        batch->strip_seg_count >= batch->strip_seg_cap)
+        return 0;
     for (i = 0; i < n; i++) {
         emit_vertex v = verts[i];
         if (i < 2) v.a = 0; /* ADC: 2 primeiros nao geram tri */
