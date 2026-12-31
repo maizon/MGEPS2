@@ -131,12 +131,13 @@ static void forest_emit_static(batch_t *b, const mge_mat4 *vp,
          * caminho do marco (subcelula + skip-guard + coletor
          * formato VU); residente so reentra provado no angulo
          * do lago em movimento. */
-        /* Skip-guard estatico DESLIGADO 13:10: esfera da subcelula
-         * dentro do frustum nao garante guarda VU1 (1,15cw) p/
-         * tri longo de agua/terreno -- lascas no lago (fotos
-         * Maicon + lab). Guarda por triangulo volta; subcelula
-         * fica so p/ culling. */
-        sg = batch_skip_guard; batch_skip_guard = 0;
+        /* Lote2 fase2: skip-guard por AABB exata contra os
+         * planos da guarda EE (aabb_skip_guard_begin). A esfera
+         * no frustum quebrou o lago (13:10); a AABB testa o
+         * predicado real da guarda no pior canto, entao o
+         * conjunto pulado e subconjunto do aceito por
+         * triangulo. Celula cortada: guarda completa. */
+        sg = aabb_skip_guard_begin(forest_sub_aabb[cell], vp);
         for (j = start; j < start + count; j++) {
             int i = forest_sub_index[j];
             emit_vertex tri[3];

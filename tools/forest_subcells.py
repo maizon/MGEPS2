@@ -36,7 +36,13 @@ for key in sorted(groups):
     center = [sum(p[a] for p in pts) / len(pts) / 100.0 for a in range(3)]
     radius = max(math.dist(center, [p[a] / 100.0 for a in range(3)])
                  for p in pts)
-    meta.append((len(order), len(idxs), center, radius))
+    aabb = [min(p[a] for p in pts) for a in range(3)] + \
+           [max(p[a] for p in pts) for a in range(3)]
+    # AABB exata em cm: contem todos os vertices por construcao
+    # (min/max inteiros, sem arredondamento que encolha).
+    for pt in pts:
+        assert all(aabb[a] <= pt[a] <= aabb[a + 3] for a in range(3))
+    meta.append((len(order), len(idxs), center, radius, aabb))
     order.extend(idxs)
 
 assert len(order) == len(tris) and sorted(order) == list(range(len(tris)))
@@ -55,11 +61,18 @@ lines += [
     "/* start, count, cx, cy, cz, raio (centimetros) */",
     "static const short forest_sub_meta[FOREST_SUBCELLS][6] = {",
 ]
-for start, count, center, radius in meta:
+for start, count, center, radius, aabb in meta:
     lines.append("{%d,%d,%d,%d,%d,%d}," % (
         start, count,
         round(center[0] * 100), round(center[1] * 100),
         round(center[2] * 100), math.ceil(radius * 100)))
+lines += [
+    "};",
+    "/* minx,miny,minz,maxx,maxy,maxz exatos (centimetros) */",
+    "static const short forest_sub_aabb[FOREST_SUBCELLS][6] = {",
+]
+for start, count, center, radius, aabb in meta:
+    lines.append("{%d,%d,%d,%d,%d,%d}," % tuple(aabb))
 lines.append("};")
 OUT.write_text("\n".join(lines) + "\n")
 radii = sorted(m[3] for m in meta)

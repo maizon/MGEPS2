@@ -1766,6 +1766,62 @@ static int skip_guard_begin(float cx, float cy, float cz, float r,
 }
 static void skip_guard_end(int prev) { batch_skip_guard = prev; }
 
+/* Lote2 fase2: skip-guard por AABB exata da subcelula estatica.
+ * Testa a caixa contra os planos da GUARDA EE (o predicado de
+ * batch_triangle), nao contra o frustum: se os 8 planos passam
+ * no pior canto, todo vertice da celula satisfaz cw>0,35 (com
+ * margem near 0,06 -> W>=0,36), cw<=115, -cw<=cz<=cw e
+ * |cx|,|cy|<=1,15cw -- subconjunto estrito do que a guarda por
+ * triangulo ja aceita cru ao VU1. Mesmos vertices/ordem/coletor;
+ * celula que falha paga guarda por triangulo como antes.
+ * VP column-major: linha X=(m0,m4,m8,m12) etc. */
+static int aabb_skip_guard_begin(const short aabb[6],
+                                 const mge_mat4 *vp)
+{
+    int prev = batch_skip_guard;
+    float c[3], h[3];
+    float row[4][4];
+    int i, a;
+    /* planos: (coef de X,Y,Z,W, limiar) f>=limiar no pior canto */
+    static const float pl[8][5] = {
+        { 1.15f, 0.0f, 0.0f, 1.0f, 0.001f},   /* 1,15W+X */
+        {-1.15f, 0.0f, 0.0f, 1.0f, 0.001f},   /* 1,15W-X */
+        { 0.0f, 1.15f, 0.0f, 1.0f, 0.001f},   /* 1,15W+Y */
+        { 0.0f,-1.15f, 0.0f, 1.0f, 0.001f},   /* 1,15W-Y */
+        { 0.0f, 0.0f, 0.0f, 1.0f, 0.36f},     /* W>=near+0,06 */
+        { 0.0f, 0.0f, 0.0f,-1.0f,-114.999f},  /* W<=115 */
+        { 0.0f, 0.0f, 1.0f, 1.0f, 0.001f},    /* Z+W>=0 */
+        { 0.0f, 0.0f,-1.0f, 1.0f, 0.001f},    /* W-Z>=0 */
+    };
+    for (a = 0; a < 3; a++) {
+        c[a] = (aabb[a] + aabb[a + 3]) * 0.005f;
+        h[a] = (aabb[a + 3] - aabb[a]) * 0.005f;
+    }
+    for (i = 0; i < 4; i++)
+        for (a = 0; a < 4; a++)
+            row[i][a] = vp->m[a * 4 + i];
+    batch_skip_guard = 1;
+    for (i = 0; i < 8; i++) {
+        float coef[3] = {0.0f, 0.0f, 0.0f};
+        float b = 0.0f, worst;
+        int k;
+        for (k = 0; k < 4; k++) {
+            coef[0] += pl[i][k] * row[k][0];
+            coef[1] += pl[i][k] * row[k][1];
+            coef[2] += pl[i][k] * row[k][2];
+            b       += pl[i][k] * row[k][3];
+        }
+        worst = coef[0] * c[0] + coef[1] * c[1] + coef[2] * c[2] + b
+              - (fabsf(coef[0]) * h[0] + fabsf(coef[1]) * h[1] +
+                 fabsf(coef[2]) * h[2]);
+        if (!mge_batch_float_valid(worst) || worst < pl[i][4]) {
+            batch_skip_guard = 0; /* cortada: nunca herda skip */
+            break;
+        }
+    }
+    return prev;
+}
+
 static int batch_can_append_vertices(const batch_t *batch, int vertices)
 {
     int slots_per_vertex;

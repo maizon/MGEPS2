@@ -145,3 +145,10 @@
   fora). Lab 110s serie lote1vsm: 16 pares CPUxVU MAE
   0-0,068 (identicos a base; t24 bit-identico ao trusted),
   prints VU verde lago/casa/floresta limpos conferidos.
+- Lote2 skip-guard AABB 13:37: AABB exata por subcelula
+  (forest_sub_aabb) testada contra planos da guarda EE
+  (W>=0,36, 1,15cw, cz, cw<=115) no pior canto; subconjunto
+  do aceito por triangulo, vu0_clip3 sai do miolo estatico.
+  Prova host: 212 cameras, 140144 tris pulados, 0 violacoes
+  do predicado. Lab lote2aabb: 17 pares MAE 0-0,0682,
+  36/46 frames bit-identicos ao lote1, lago VU limpo.
