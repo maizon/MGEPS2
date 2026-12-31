@@ -13,17 +13,20 @@
 Só Python 3 com biblioteca padrão, sem instalar nada:
 
 ```sh
-make -f Makefile.ps2   # gera build/mgeps2.elf e build/chunk0.mgck
-python3 tools/make_iso.py build/mgeps2.elf mgeps2.iso \
-  --extra 'AUDSRV.IRX;1=build/audsrv.irx' \
-  --extra 'CHUNK0.MGC;1=build/chunk0.mgck'
-# variante PAL (o padrão é NTSC):
-make -f Makefile.ps2   # gera build/mgeps2.elf e build/chunk0.mgck
-python3 tools/make_iso.py build/mgeps2.elf mgeps2.iso \
-  --extra 'AUDSRV.IRX;1=build/audsrv.irx' \
-  --extra 'CHUNK0.MGC;1=build/chunk0.mgck' --vmode PAL
+# NTSC (padrao): compila, empacota a cidade e monta a ISO completa.
+make -f Makefile.ps2 iso
+
+# PAL:
+make -f Makefile.ps2 iso VMODE=PAL
 ```
 
+O alvo `iso` inclui automaticamente `AUDSRV.IRX`, `CHUNK0.MGC`
+e `CITY.BIN`; nao e mais necessario montar os extras manualmente.
+
+- **CITY.BIN é obrigatório para o streaming da cidade.** O runtime
+  abre `cdrom0:\\CITY.BIN;1` e lê os 64 blocos de 4096 bytes
+  empacotados por `tools/pack_city.py`. O alvo `make -f Makefile.ps2 iso` inclui-o automaticamente. Sem esse extra a ISO ainda
+  boota, mas a cidade transmitida do disco nunca fica disponível.
 - O arquivo de entrada precisa ser um ELF de verdade (a ferramenta
   confere o magic `\x7fELF` e recusa qualquer outra coisa com erro
   claro, sem gerar ISO).

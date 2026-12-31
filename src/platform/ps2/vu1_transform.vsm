@@ -420,26 +420,8 @@ mge_vu1_guard_ok:
 	NOP	NOP
 	NOP	NOP
 	NOP	NOP
-; ADC no terceiro vertice se algum saiu da guarda
-	NOP	NOP
-	NOP	NOP
-	NOP	iblez	VI00, mge_vu1_next_tri
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	lq	VF26, -1(VI02)
-	NOP	NOP
-	NOP	mtir	VI07, VF26w
-	NOP	NOP
-	NOP	NOP
-	NOP	ior	VI07, VI07, VI06
-	NOP	NOP
-	NOP	NOP
-	NOP	isw.w	VI07, -1(VI02)
-	NOP	NOP
-	NOP	NOP
-mge_vu1_next_tri:
+; O ADC por vertice foi desativado intencionalmente: o clamp de
+; guarda e o pre-cheque near/far EE sao o caminho ativo validado.
 	NOP	iaddi	VI03, VI03, -1
 	NOP	NOP
 	NOP	NOP

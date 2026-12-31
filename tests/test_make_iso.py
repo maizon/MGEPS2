@@ -272,6 +272,36 @@ def main():
         check(exec_rec["extent"] + exec_sectors == total_sectors,
               "executavel deveria terminar no fim do volume")
 
+        # -- arquivo extra exigido pelo streaming da cidade -------------
+        city_payload = bytes((i * 19 + 7) % 256 for i in range(64 * 4096))
+        city_path = tmp / "city.bin"
+        city_path.write_bytes(city_payload)
+        city_iso_path = tmp / "mgeps2_city.iso"
+        result = run_tool(
+            elf_path, city_iso_path,
+            "--extra", "CITY.BIN;1=" + str(city_path))
+        check(result.returncode == 0,
+              "make_iso com CITY.BIN falhou: %s" % result.stderr)
+        city_iso = city_iso_path.read_bytes()
+        city_root = sector_of(city_iso, 20)
+        city_records = []
+        city_offset = 0
+        while city_offset < SECTOR and city_root[city_offset] != 0:
+            rec = parse_directory_record(city_root, city_offset)
+            city_records.append(rec)
+            city_offset += rec["length"]
+        city_by_name = {rec["name"]: rec for rec in city_records}
+        check(b"CITY.BIN;1" in city_by_name,
+              "CITY.BIN nao aparece no diretorio raiz da ISO")
+        city_rec = city_by_name[b"CITY.BIN;1"]
+        check(city_rec["data_length"] == len(city_payload),
+              "tamanho de CITY.BIN no diretorio difere do payload")
+        city_start = city_rec["extent"] * SECTOR
+        check(city_iso[city_start:city_start + len(city_payload)] ==
+              city_payload, "conteudo de CITY.BIN difere byte a byte")
+        check(city_rec["extent"] + 128 <= len(city_iso) // SECTOR,
+              "extents de CITY.BIN ultrapassam o volume")
+
         # -- determinismo -----------------------------------------------
         iso2_path = tmp / "mgeps2_b.iso"
         result = run_tool(elf_path, iso2_path)

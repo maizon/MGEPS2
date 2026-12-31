@@ -3,8 +3,20 @@ EE_BIN = build/mgeps2.elf
 EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/ee_chunk_cache.o build/ee_texquant.o build/ee_visgrid.o build/ee_mgtx.o build/ee_vu1_ref.o build/ee_clip.o build/ee_cmdlist.o build/ee_fmv_ipu.o build/ee_race.o build/ee_disc_stream.o build/vu1_transform.o build/audsrv_irx.o
 EE_LIBS = -ldraw -lgraph -lpacket -lpacket2 -ldma -lpad -lmc -laudsrv -lm
 EE_INCS += -Iinclude
+VMODE ?= NTSC
 
 all: $(EE_BIN) build/chunk0.mgck build/city.bin
+
+.PHONY: iso
+iso: build/mgeps2.iso
+
+# Gera a ISO completa com todos os recursos que o runtime abre em cdrom0:.
+# Evita esquecer CITY.BIN ou CHUNK0.MGC ao montar a imagem manualmente.
+build/mgeps2.iso: $(EE_BIN) build/audsrv.irx build/chunk0.mgck build/city.bin tools/make_iso.py
+	python3 tools/make_iso.py $(EE_BIN) $@ \
+	  --extra 'AUDSRV.IRX;1=build/audsrv.irx' \
+	  --extra 'CHUNK0.MGC;1=build/chunk0.mgck' \
+	  --extra 'CITY.BIN;1=build/city.bin' --vmode $(VMODE)
 
 build/ps2_main.o: src/platform/ps2/main.c
 	mkdir -p build

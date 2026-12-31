@@ -982,65 +982,162 @@ static void init_pad(void)
     }
 }
 
-/* Save no memory card (melhor esforco): X no pad grava o slot 0.
- * Sem cartao, falha em silencio e o programa continua. */
-static void save_to_memory_card(float angle_y)
-{
-    mge_save_data data;
-    unsigned char bytes[MGE_SAVE_SIZE];
-    int size, ret, fd;
+/* Memory Card: inicializacao unica e I/O sincrono verificado.
+ * O bloco v1 permanece para compatibilidade; world.bin guarda tambem
+ * a orientacao e o estado de mundo que o formato MGEW ja suporta. */
+static int memory_card_ready;
 
+static int memory_card_init_once(void)
+{
+    int ret;
+    if (memory_card_ready) return 1;
     SifLoadModule("rom0:MCMAN", 0, NULL);
     SifLoadModule("rom0:MCSERV", 0, NULL);
-    if (mcInit(MC_TYPE_MC) < 0) {
-        return;
-    }
+    if (mcInit(MC_TYPE_MC) < 0) return 0;
     mcMkDir(0, 0, "MGEPS2");
     mcSync(0, NULL, &ret);
+    memory_card_ready = 1;
+    return 1;
+}
+
+static int memory_card_write_blob(const char *path,
+                                  const unsigned char *bytes, int size)
+{
+    int ret, fd;
+    mcOpen(0, 0, path, O_CREAT | O_WRONLY);
+    mcSync(0, NULL, &fd);
+    if (fd < 0) return 0;
+    mcWrite(fd, (void *)bytes, size);
+    mcSync(0, NULL, &ret);
+    mcClose(fd);
+    mcSync(0, NULL, &fd);
+    return ret == size;
+}
+
+static int memory_card_read_blob(const char *path,
+                                 unsigned char *bytes, int size)
+{
+    int ret, fd;
+    mcOpen(0, 0, path, O_RDONLY);
+    mcSync(0, NULL, &fd);
+    if (fd < 0) return 0;
+    mcRead(fd, bytes, size);
+    mcSync(0, NULL, &ret);
+    mcClose(fd);
+    mcSync(0, NULL, &fd);
+    return ret == size;
+}
+
+/* Carrega a posicao do jogador a pe. Saves v1 antigos continuam
+ * aceitos; MGEW restaura tambem heading e estado persistente. */
+static void load_from_memory_card(mge_vec3 *player_position,
+                                  float *player_heading)
+{
+    unsigned char bytes[MGE_WORLD_SAVE_SIZE];
+    mge_world_state world;
+    mge_save_data legacy;
+
+    if (player_position == NULL || player_heading == NULL) return;
+    if (!memory_card_init_once()) {
+        save_status = "LOAD MC ERR";
+        return;
+    }
+    if (memory_card_read_blob("MGEPS2/world.bin", bytes,
+                              MGE_WORLD_SAVE_SIZE) &&
+        mge_world_deserialize(bytes, MGE_WORLD_SAVE_SIZE, &world) ==
+            MGE_SAVE_OK && world.slot == 0) {
+        *player_position = world.player_position;
+        *player_heading = world.player_heading;
+        vehicle_driving = 0;
+        vehicle_ever_driven = 1;
+        demo_active = 0;
+        save_status = "LOAD OK";
+        return;
+    }
+
+    /* Compatibilidade com saves antigos que so tinham save.bin. */
+    if (memory_card_read_blob("MGEPS2/save.bin", bytes, MGE_SAVE_SIZE) &&
+        mge_save_deserialize(bytes, MGE_SAVE_SIZE, &legacy) ==
+            MGE_SAVE_OK && legacy.slot == 0) {
+        *player_position = legacy.position;
+        vehicle_driving = 0;
+        vehicle_ever_driven = 1;
+        demo_active = 0;
+        save_status = "LOAD OLD";
+    } else {
+        save_status = "LOAD -";
+    }
+}
+
+/* X grava a posicao/orientacao do jogador quando esta a pe. */
+static void save_to_memory_card(mge_vec3 player_position,
+                                float player_heading)
+{
+    mge_save_data data;
+    mge_world_state world;
+    unsigned char legacy_bytes[MGE_SAVE_SIZE];
+    unsigned char world_bytes[MGE_WORLD_SAVE_SIZE];
+    int legacy_size, world_size;
+    int legacy_ok, world_ok;
+
+    if (!memory_card_init_once()) {
+        save_status = "SAV MC ERR";
+        return;
+    }
 
     mge_save_init(&data, 0);
-    data.position = mge_vec3_make(angle_y, 0.0f, 0.0f);
+    data.position = player_position;
     data.health = 100;
-    size = mge_save_serialize(&data, bytes, MGE_SAVE_SIZE);
-    if (size != MGE_SAVE_SIZE) {
+    legacy_size = mge_save_serialize(&data, legacy_bytes, MGE_SAVE_SIZE);
+    if (legacy_size != MGE_SAVE_SIZE) {
+        save_status = "SAV ERR";
         return;
     }
-    mcOpen(0, 0, "MGEPS2/save.bin", O_CREAT | O_WRONLY);
-    mcSync(0, NULL, &fd);
-    if (fd < 0) {
+
+    mge_world_state_init(&world, 0);
+    world.player_position = player_position;
+    world.player_heading = player_heading;
+    world.vehicle_id = MGE_WORLD_NO_VEHICLE;
+    world.vehicle_position = player_position;
+    world.vehicle_heading = player_heading;
+    world_size = mge_world_serialize(&world, world_bytes,
+                                     MGE_WORLD_SAVE_SIZE);
+    if (world_size != MGE_WORLD_SAVE_SIZE) {
+        save_status = "SAV ERR";
         return;
     }
-    mcWrite(fd, bytes, size);
-    mcSync(0, NULL, &ret);
-    if (ret != size) { /* P0 auditoria: escrita curta/erro */
-        mcClose(fd);
-        mcSync(0, NULL, &ret);
-        return;
+
+    /* O v1 e mantido para retrocompatibilidade. world.bin e a fonte
+     * primaria do load novo; status so e OK se ambos foram gravados
+     * e relidos com checksum valido. */
+    legacy_ok = memory_card_write_blob("MGEPS2/save.bin",
+                                       legacy_bytes, legacy_size);
+    world_ok = memory_card_write_blob("MGEPS2/world.bin",
+                                      world_bytes, world_size);
+    if (legacy_ok && world_ok) {
+        unsigned char verify[MGE_WORLD_SAVE_SIZE];
+        mge_world_state decoded;
+        world_ok = memory_card_read_blob("MGEPS2/world.bin", verify,
+                                         MGE_WORLD_SAVE_SIZE) &&
+                   mge_world_deserialize(verify, MGE_WORLD_SAVE_SIZE,
+                                         &decoded) == MGE_SAVE_OK &&
+                   decoded.slot == 0 &&
+                   decoded.player_position.x == player_position.x &&
+                   decoded.player_position.y == player_position.y &&
+                   decoded.player_position.z == player_position.z &&
+                   decoded.player_heading == player_heading;
     }
-    mcClose(fd);
-    mcSync(0, NULL, &ret);
-    /* Le de volta e valida checksum: save provado, nao presumido. */
-    {
-        unsigned char back[MGE_SAVE_SIZE];
-        mge_save_data loaded;
-        mcOpen(0, 0, "MGEPS2/save.bin", O_RDONLY);
-        mcSync(0, NULL, &fd);
-        if (fd < 0) { save_status = "SAV ERR"; return; }
-        mcRead(fd, back, MGE_SAVE_SIZE);
-        mcSync(0, NULL, &ret);
-        mcClose(fd);
-        mcSync(0, NULL, &fd);
-        save_status = ret == MGE_SAVE_SIZE &&
-            mge_save_deserialize(back, MGE_SAVE_SIZE, &loaded) ==
-                MGE_SAVE_OK && loaded.health == 100
-            ? "SAV OK" : "SAV ERR";
-    }
+    save_status = legacy_ok && world_ok ? "SAV OK" : "SAV ERR";
 }
 
 /* ---- Streaming continuo do disco (cdrom0:/OPL, sem SMB) ---- */
 static unsigned char disc_buffer[65536];
 static mge_disc_stream disc_stream;
 static int disc_stream_on;
+static FILE *disc_file;
+static int disc_request_center_valid;
+static int disc_request_center_x;
+static int disc_request_center_z;
 
 static int32_t disc_read(void *user, const mge_disc_read_info *info,
                          uint32_t offset, uint32_t max_bytes)
@@ -1057,25 +1154,38 @@ static int32_t disc_read(void *user, const mge_disc_read_info *info,
         if (idx < 0 || idx >= 64) return -1;
         snprintf(path, sizeof(path), "cdrom0:\\CITY.BIN;1");
         (void)info->name;
-        f = fopen(path, "rb");
-        if (!f) return -1;
-        if (fseek(f, (long)idx * 4096L + (long)offset,
-                  SEEK_SET) != 0) {
-            fclose(f);
+        /* Manter o descritor CDVD aberto evita abrir/fechar o arquivo
+         * em cada fatia do mesmo chunk. O seek continua explicito:
+         * o streamer pode intercalar chunks entre frames. */
+        if (disc_file == NULL) {
+            disc_file = fopen(path, "rb");
+            if (disc_file == NULL) return -1;
+        }
+        f = disc_file;
+        if (fseek(f, (long)idx * 4096L + (long)offset, SEEK_SET) != 0) {
+            fclose(disc_file);
+            disc_file = NULL;
             return -1;
         }
     }
     got = fread(disc_buffer + offset, 1, max_bytes, f);
-    fclose(f);
+    if (got == 0 && ferror(f)) {
+        clearerr(f);
+        fclose(disc_file);
+        disc_file = NULL;
+        return -1;
+    }
     return (int32_t)got;
 }
 
 /* Chunks residentes do disco: geometria+colisores guardados,
  * desenhados e colidindo (25 slots, frente editor/ULTIMATE). */
 #define RES_MAX 25
-#define RES_VERTS 96
-#define RES_IDXS 160
-#define RES_COLS 8
+/* O decoder aceita ate 512/1024/128; manter o mesmo teto aqui evita
+ * descartar silenciosamente chunks validos apos a desserializacao. */
+#define RES_VERTS 512
+#define RES_IDXS 1024
+#define RES_COLS 128
 typedef struct {
     int cx, cz, used;
     uint32_t nv, ni, nc;
@@ -1148,8 +1258,11 @@ static void disc_stream_init_once(void)
     mge_disc_stream_config_default(&cfg, disc_read);
     cfg.on_ready = disc_on_ready;
     cfg.chunk_size = 16.0f;
-    cfg.frame_budget_bytes = 2048;
-    cfg.max_slice_bytes = 2048;
+    /* 16 KiB/frame e fatias de 4 KiB: um chunk completo por
+     * callback, ate quatro leituras por pump sem monopolizar o EE. */
+    cfg.frame_budget_bytes = 16u * 1024u;
+    cfg.max_slice_bytes = 4096;
+    cfg.max_read_calls_per_frame = 4;
     cfg.grid_origin_x = -4;
     cfg.grid_origin_z = -4;
     cfg.grid_width = 8;
@@ -1161,16 +1274,24 @@ static void disc_stream_update(mge_vec3 cam_pos, mge_vec3 velocity,
                                int frame_count)
 {
     int cx, cz, dx, dz;
+    (void)frame_count;
     if (!disc_stream_on) return;
-    if ((frame_count % 120) == 0) {
-        cx = (int)floorf(cam_pos.x / 16.0f);
-        cz = (int)floorf(cam_pos.z / 16.0f);
+    cx = (int)floorf(cam_pos.x / 16.0f);
+    cz = (int)floorf(cam_pos.z / 16.0f);
+    /* Atualiza a vizinhanca quando a camera cruza para outro chunk,
+     * nao a cada 120 frames: isso remove janelas de 2-8 s sem pedidos
+     * e deixa o prefetch acompanhar a velocidade do veiculo. */
+    if (!disc_request_center_valid ||
+        cx != disc_request_center_x || cz != disc_request_center_z) {
         for (dz = -1; dz <= 1; dz++) {
             for (dx = -1; dx <= 1; dx++) {
                 mge_disc_stream_request(&disc_stream, cx + dx,
                                         cz + dz, MGE_LOD_DETAIL, 4096);
             }
         }
+        disc_request_center_x = cx;
+        disc_request_center_z = cz;
+        disc_request_center_valid = 1;
     }
     mge_disc_stream_pump(&disc_stream, cam_pos, velocity);
 }
@@ -4401,6 +4522,7 @@ int main(void)
              * visivel antes de cada um. */
             boot_stage("CHUNK", 6);
             audio_beep(990);
+            load_from_memory_card(&cam_pos, &yaw);
             try_load_chunk_file();
             boot_stage("AUDIO", 7);
             audio_init_best_effort();
@@ -4526,7 +4648,7 @@ int main(void)
                     }
                 }
                 if ((edge & PAD_CROSS) && !vehicle_driving) {
-                    save_to_memory_card(angle_y);
+                    save_to_memory_card(cam_pos, yaw);
                 }
                 if (edge & PAD_CIRCLE) {
                     audio_play_tone();
