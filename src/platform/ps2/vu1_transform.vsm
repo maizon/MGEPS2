@@ -124,11 +124,17 @@ mge_vu1_vert:
 	sub.w	VF29, VF30, VF19	NOP
 	mul.xyz	VF26, VF26, VF05	NOP
 	mul.xyz	VF23, VF23, VF16	NOP
+	loi	1.22
+	mini.x	VF23, VF23, I	NOP
+	loi	1.15
+	mini.y	VF23, VF23, I	NOP
+	loi	1.12
+	mini.z	VF23, VF23, I	NOP
 	mulx.x	VF29, VF28, VF27x	loi	16384
 	muli.w	VF29, VF29, I	NOP
 	add.xyz	VF26, VF26, VF06	loi	3
 	mulw.xyz	VF23, VF23, VF30w	NOP
-	addw.w	VF23, VF00, VF15w	NOP
+	addw.w	VF23, VF00, VF16w	NOP
 	muli.x	VF28, VF28, I	NOP
 ; ADC kill de guarda (triangulo gigante): clip escalado
 ; x*0,6/y*0,45/z*0,9 => guarda 1,67x/2,22y/1,11z; fcand 0x3FFFF (destino fixo VI01: ponteiro salvo em VI06)
@@ -276,7 +282,7 @@ mge_vu1_vert_model:
 	mulx.x	VF29, VF28, VF27x	NOP
 	muli.w	VF29, VF29, I	NOP
 	mulw.xyz	VF23, VF23, VF30w	loi	3
-	addw.w	VF23, VF00, VF15w	NOP
+	addw.w	VF23, VF00, VF16w	NOP
 	muli.x	VF28, VF28, I	NOP
 	add.xyz	VF26, VF26, VF06	loi	-2
 	muli.x	VF29, VF29, I	NOP
