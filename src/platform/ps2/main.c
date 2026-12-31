@@ -3467,14 +3467,21 @@ static void emit_player(batch_t *batch, const mge_mat4 *vp,
             float ly = pos[vi * 3 + 1] * 0.001f;
             float lz = pos[vi * 3 + 2] * 0.001f;
             if (vu_path) {
-                rogue_world[vi] = ev(lx, ly, lz, 0, 0,
-                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2]);
+                /* O bake Rogue fornece RGB, mas nao normais.
+                 * Normal zero fazia o Gouraud VU1 aplicar apenas
+                 * ~38-45% de luz e deixava o personagem quase preto.
+                 * Usa normal superior estavel ate gerar normais por
+                 * vertice a partir da malha animada. */
+                rogue_world[vi] = evn(lx, ly, lz, 0, 0,
+                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2],
+                    0.0f, 1.0f, 0.0f, 1.0f);
             } else {
-                rogue_world[vi] = ev(
+                rogue_world[vi] = evn(
                     player.position.x + (-lx * cy + lz * sy) * 0.78f,
                     player.position.y + ly * 0.97f,
                     player.position.z + (-lx * sy - lz * cy) * 0.78f, 0, 0,
-                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2]);
+                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2],
+                    0.0f, 1.0f, 0.0f, 1.0f);
             }
         }
         /* Strip decimado direto no coletor VU1: ~1,9k tri em
