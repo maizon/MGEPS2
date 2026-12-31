@@ -22,10 +22,11 @@ assert "addw.w\tVF23, VF00, VF15w" not in VU1
 
 # VU1 must clamp tinted light coefficients to the same RGB limits
 # used by shade_rgb() on the CPU path.
-for clamp in ("mini.x\tVF23, VF23, VF12w",
-              "mini.y\tVF23, VF23, VF13w",
-              "mini.z\tVF23, VF23, VF15w"):
-    assert VU1.count(clamp) == 2
+assert "q[21].f[0] = 1.22f;" in MAIN
+assert "q[21].f[1] = 1.15f;" in MAIN
+assert "q[21].f[2] = 1.12f;" in MAIN
+assert VU1.count("mini.xyz\tVF23, VF23, VF15") == 2
+assert VU1.count("lq\tVF15, 21(VI00)") == 2
 
 # CPU fallback deve sombrear alpha=128 como AO cheio, igual ao VU1.
 assert "if (alpha >= 128)" in MAIN
