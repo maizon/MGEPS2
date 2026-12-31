@@ -1739,14 +1739,13 @@ static int batch_can_append_vertices(const batch_t *batch, int vertices)
 static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                            mge_vec3 cam_pos, const emit_vertex tri[3])
 {
-    int i, need;
+    int i;
     if (batch == NULL || vp == NULL || tri == NULL ||
         batch->slots == NULL || batch->count < 0 ||
         batch->count > batch->limit) {
         batch_drop_tris++;
         return;
     }
-    need = batch->textured ? 9 : 6;
     for (i = 0; i < 3; i++) {
         if (!batch_float_valid(tri[i].pos.x) ||
             !batch_float_valid(tri[i].pos.y) ||
@@ -1828,7 +1827,11 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 cz[i] = m[2]*p.x + m[6]*p.y + m[10]*p.z + m[14];
                 cw[i] = m[3]*p.x + m[7]*p.y + m[11]*p.z + m[15];
             }
-            if (!(cw[i] > 0.05f) || cz[i] < -cw[i] ||
+            if (!batch_float_valid(cx[i]) ||
+                !batch_float_valid(cy[i]) ||
+                !batch_float_valid(cz[i]) ||
+                !batch_float_valid(cw[i]) ||
+                !(cw[i] > 0.05f) || cz[i] < -cw[i] ||
                 cz[i] > cw[i]) {
                 inside = 0;
             }
@@ -1900,10 +1903,21 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
          * vertice; retorno no meio deslocava RGBAQ/XYZ2 seguintes. */
         for (gi = 0; gi < gn; gi++) {
             const float *m = vp->m;
+            float cx = m[0]*gout[gi].position.x +
+                       m[4]*gout[gi].position.y +
+                       m[8]*gout[gi].position.z + m[12];
+            float cy = m[1]*gout[gi].position.x +
+                       m[5]*gout[gi].position.y +
+                       m[9]*gout[gi].position.z + m[13];
+            float cz = m[2]*gout[gi].position.x +
+                       m[6]*gout[gi].position.y +
+                       m[10]*gout[gi].position.z + m[14];
             float cw = m[3]*gout[gi].position.x +
                        m[7]*gout[gi].position.y +
                        m[11]*gout[gi].position.z + m[15];
-            if (!(cw > 0.001f) || !batch_float_valid(cw)) {
+            if (!batch_float_valid(cx) || !batch_float_valid(cy) ||
+                !batch_float_valid(cz) || !(cw > 0.001f) ||
+                !batch_float_valid(cw)) {
                 batch_drop_tris += gn - 2;
                 return;
             }
