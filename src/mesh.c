@@ -1,12 +1,21 @@
 #include "mgeps2/mesh.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
+
+/* Layout prometido no header: se mudar, o empacotamento p/ VU1 e
+ * os testes de layout precisam mudar junto. */
+typedef char mge_vertex_size_check[(sizeof(mge_vertex) == 24) ? 1 : -1];
 
 void mge_mesh_init(mge_mesh *mesh)
 {
     mesh->vertex_count = 0;
     mesh->index_count = 0;
+    memset(mesh->normals, 0, sizeof(mesh->normals));
+    mesh->submesh_count = 0;
+    mesh->material_count = 0;
+    memset(&mesh->bounds, 0, sizeof(mesh->bounds));
 }
 
 int mge_mesh_add_vertex(mge_mesh *mesh, mge_vertex vertex)
@@ -15,6 +24,10 @@ int mge_mesh_add_vertex(mge_mesh *mesh, mge_vertex vertex)
         return -1;
     }
     mesh->vertices[mesh->vertex_count] = vertex;
+    /* Normal nasce indefinida com alfa opaco: malha montada na
+     * mao pelo caminho antigo valida limpa, sem lixo de reuso. */
+    mesh->normals[mesh->vertex_count] =
+        mge_normal_pack(mge_vec3_make(0.0f, 0.0f, 0.0f), 0x80);
     return mesh->vertex_count++;
 }
 
@@ -33,6 +46,528 @@ int mge_mesh_add_triangle(mge_mesh *mesh, int a, int b, int c)
     return 1;
 }
 
+/* --- Normais, materiais, submeshes, bounds, validacao --------------- */
+
+static int mesh_counts_sane(const mge_mesh *mesh)
+{
+    return mesh != NULL &&
+           mesh->vertex_count >= 0 &&
+           mesh->vertex_count <= MGE_MESH_MAX_VERTICES &&
+           mesh->index_count >= 0 &&
+           mesh->index_count <= MGE_MESH_MAX_INDICES &&
+           mesh->index_count % 3 == 0 &&
+           mesh->submesh_count >= 0 &&
+           mesh->submesh_count <= MGE_MESH_MAX_SUBMESHES &&
+           mesh->material_count >= 0 &&
+           mesh->material_count <= MGE_MESH_MAX_MATERIALS;
+}
+
+static signed char quantize_normal(float v)
+{
+    float q = v * 127.0f;
+    if (q > 127.0f) q = 127.0f;
+    if (q < -127.0f) q = -127.0f;
+    return (signed char)(q >= 0.0f ? q + 0.5f : q - 0.5f);
+}
+
+mge_packed_normal mge_normal_pack(mge_vec3 normal, unsigned char alpha)
+{
+    mge_packed_normal packed;
+    float len_sq = mge_vec3_length_sq(normal);
+    packed.a = alpha;
+    if (!isfinite(len_sq) || len_sq <= 0.0f) {
+        packed.nx = 0;
+        packed.ny = 0;
+        packed.nz = 0;
+        return packed;
+    }
+    normal = mge_vec3_scale(normal, 1.0f / sqrtf(len_sq));
+    packed.nx = quantize_normal(normal.x);
+    packed.ny = quantize_normal(normal.y);
+    packed.nz = quantize_normal(normal.z);
+    return packed;
+}
+
+mge_vec3 mge_normal_unpack(mge_packed_normal packed)
+{
+    return mge_vec3_make(packed.nx / 127.0f, packed.ny / 127.0f,
+                         packed.nz / 127.0f);
+}
+
+int mge_mesh_set_vertex_normal(mge_mesh *mesh, int vertex_index,
+                               mge_vec3 normal)
+{
+    if (!mesh || vertex_index < 0 ||
+        vertex_index >= mesh->vertex_count ||
+        vertex_index >= MGE_MESH_MAX_VERTICES) {
+        return 0;
+    }
+    mesh->normals[vertex_index] =
+        mge_normal_pack(normal, mesh->normals[vertex_index].a);
+    return 1;
+}
+
+mge_vec3 mge_mesh_vertex_normal(const mge_mesh *mesh, int vertex_index)
+{
+    if (!mesh || vertex_index < 0 ||
+        vertex_index >= mesh->vertex_count ||
+        vertex_index >= MGE_MESH_MAX_VERTICES) {
+        return mge_vec3_make(0.0f, 0.0f, 0.0f);
+    }
+    return mge_normal_unpack(mesh->normals[vertex_index]);
+}
+
+int mge_vertex_stride(void)
+{
+    return (int)sizeof(mge_vertex);
+}
+
+int mge_vertex_attribute_offset(int attribute)
+{
+    switch (attribute) {
+    case MGE_ATTRIB_POSITION: return (int)offsetof(mge_vertex, position);
+    case MGE_ATTRIB_UV: return (int)offsetof(mge_vertex, u);
+    case MGE_ATTRIB_COLOR: return (int)offsetof(mge_vertex, r);
+    default: return -1; /* NORMAL/ALPHA: stream de normais */
+    }
+}
+
+int mge_normal_stride(void)
+{
+    return (int)sizeof(mge_packed_normal);
+}
+
+int mge_normal_attribute_offset(int attribute)
+{
+    switch (attribute) {
+    case MGE_ATTRIB_NORMAL: return (int)offsetof(mge_packed_normal, nx);
+    case MGE_ATTRIB_ALPHA: return (int)offsetof(mge_packed_normal, a);
+    default: return -1;
+    }
+}
+
+void mge_material_default(mge_material *material)
+{
+    if (!material) {
+        return;
+    }
+    memset(material, 0, sizeof(*material));
+    material->albedo_r = 255;
+    material->albedo_g = 255;
+    material->albedo_b = 255;
+    material->alpha = 0x80;
+    material->texture_id = MGE_MATERIAL_NO_TEXTURE;
+    material->specular = 0.0f;
+    material->shininess = 16.0f;
+    material->flags = MGE_MATERIAL_FOG;
+}
+
+int mge_material_is_valid(const mge_material *material)
+{
+    const unsigned known = MGE_MATERIAL_ENV_MAP | MGE_MATERIAL_FOG |
+                           MGE_MATERIAL_TRANSPARENT |
+                           MGE_MATERIAL_DOUBLE_SIDED | MGE_MATERIAL_UNLIT;
+    if (!material) {
+        return 0;
+    }
+    return material->texture_id >= MGE_MATERIAL_NO_TEXTURE &&
+           isfinite(material->specular) &&
+           material->specular >= 0.0f && material->specular <= 1.0f &&
+           isfinite(material->shininess) && material->shininess > 0.0f &&
+           (material->flags & ~known) == 0;
+}
+
+int mge_mesh_add_material(mge_mesh *mesh, const mge_material *material)
+{
+    if (!mesh_counts_sane(mesh) || !mge_material_is_valid(material) ||
+        mesh->material_count >= MGE_MESH_MAX_MATERIALS) {
+        return -1;
+    }
+    mesh->materials[mesh->material_count] = *material;
+    return mesh->material_count++;
+}
+
+int mge_mesh_bounds_range(const mge_mesh *mesh, int index_start,
+                          int index_count, mge_bounds *out)
+{
+    mge_bounds result;
+    int i, first = 1;
+    if (!mesh_counts_sane(mesh) || !out || index_start < 0 ||
+        index_count < 0 || index_count % 3 != 0 ||
+        index_start > mesh->index_count ||
+        index_count > mesh->index_count - index_start) {
+        return 0;
+    }
+    memset(&result, 0, sizeof(result));
+    for (i = 0; i < index_count; i++) {
+        int vi = mesh->indices[index_start + i];
+        mge_vec3 p;
+        if (vi >= mesh->vertex_count) {
+            return 0;
+        }
+        p = mesh->vertices[vi].position;
+        if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z)) {
+            return 0;
+        }
+        if (first) {
+            result.aabb.min = p;
+            result.aabb.max = p;
+            first = 0;
+        } else {
+            if (p.x < result.aabb.min.x) result.aabb.min.x = p.x;
+            if (p.y < result.aabb.min.y) result.aabb.min.y = p.y;
+            if (p.z < result.aabb.min.z) result.aabb.min.z = p.z;
+            if (p.x > result.aabb.max.x) result.aabb.max.x = p.x;
+            if (p.y > result.aabb.max.y) result.aabb.max.y = p.y;
+            if (p.z > result.aabb.max.z) result.aabb.max.z = p.z;
+        }
+    }
+    if (!first) {
+        float radius_sq = 0.0f;
+        result.sphere_center = mge_vec3_scale(
+            mge_vec3_add(result.aabb.min, result.aabb.max), 0.5f);
+        for (i = 0; i < index_count; i++) {
+            float d = mge_vec3_distance_sq(
+                mesh->vertices[mesh->indices[index_start + i]].position,
+                result.sphere_center);
+            if (d > radius_sq) radius_sq = d;
+        }
+        result.sphere_radius = sqrtf(radius_sq);
+    }
+    *out = result;
+    return 1;
+}
+
+int mge_mesh_add_submesh(mge_mesh *mesh, int index_start,
+                         int index_count, int material_id)
+{
+    mge_submesh sub;
+    if (!mesh_counts_sane(mesh) ||
+        mesh->submesh_count >= MGE_MESH_MAX_SUBMESHES ||
+        material_id < -1 || material_id >= mesh->material_count) {
+        return -1;
+    }
+    if (!mge_mesh_bounds_range(mesh, index_start, index_count,
+                               &sub.bounds)) {
+        return -1;
+    }
+    sub.index_start = index_start;
+    sub.index_count = index_count;
+    sub.material_id = material_id;
+    mesh->submeshes[mesh->submesh_count] = sub;
+    return mesh->submesh_count++;
+}
+
+int mge_mesh_compute_bounds(mge_mesh *mesh)
+{
+    /* Calcula tudo em temporarios primeiro: se algo estiver
+     * invalido, os bounds antigos nao sao tocados. */
+    mge_bounds all;
+    mge_bounds subs[MGE_MESH_MAX_SUBMESHES];
+    int i;
+    if (!mesh_counts_sane(mesh)) {
+        return 0;
+    }
+    if (mesh->vertex_count == 0) {
+        memset(&all, 0, sizeof(all));
+    } else {
+        /* Bounds da malha = todos os vertices, referenciados ou
+         * nao (mesma semantica de mge_mesh_bounds). */
+        mge_aabb box = mge_mesh_bounds(mesh);
+        float radius_sq = 0.0f;
+        for (i = 0; i < mesh->vertex_count; i++) {
+            mge_vec3 p = mesh->vertices[i].position;
+            if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z)) {
+                return 0;
+            }
+        }
+        all.aabb = box;
+        all.sphere_center =
+            mge_vec3_scale(mge_vec3_add(box.min, box.max), 0.5f);
+        for (i = 0; i < mesh->vertex_count; i++) {
+            float d = mge_vec3_distance_sq(mesh->vertices[i].position,
+                                           all.sphere_center);
+            if (d > radius_sq) radius_sq = d;
+        }
+        all.sphere_radius = sqrtf(radius_sq);
+    }
+    for (i = 0; i < mesh->submesh_count; i++) {
+        if (!mge_mesh_bounds_range(mesh, mesh->submeshes[i].index_start,
+                                   mesh->submeshes[i].index_count,
+                                   &subs[i])) {
+            return 0;
+        }
+    }
+    mesh->bounds = all;
+    for (i = 0; i < mesh->submesh_count; i++) {
+        mesh->submeshes[i].bounds = subs[i];
+    }
+    return 1;
+}
+
+int mge_mesh_compute_smooth_normals(mge_mesh *mesh)
+{
+    /* Bloco de vertices por vez: scratch pequeno na pilha (sem
+     * alocacao, sem 48 KiB de BSS), varrendo todos os triangulos
+     * por bloco. Teto: 32 blocos x 4096 triangulos = 131k crosses,
+     * custo de carga. */
+    enum { BLOCK = 128 };
+    int written = 0;
+    int base, i;
+    if (!mesh_counts_sane(mesh)) {
+        return -1;
+    }
+    /* Valida tudo antes de escrever qualquer normal. */
+    for (i = 0; i < mesh->vertex_count; i++) {
+        mge_vec3 p = mesh->vertices[i].position;
+        if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z)) {
+            return -1;
+        }
+    }
+    for (i = 0; i < mesh->index_count; i++) {
+        if (mesh->indices[i] >= mesh->vertex_count) {
+            return -1;
+        }
+    }
+    for (base = 0; base < mesh->vertex_count; base += BLOCK) {
+        float acc[BLOCK][3];
+        int block_end = base + BLOCK;
+        if (block_end > mesh->vertex_count) {
+            block_end = mesh->vertex_count;
+        }
+        memset(acc, 0, sizeof(acc));
+        for (i = 0; i < mesh->index_count; i += 3) {
+            int idx[3];
+            mge_vec3 a, b, c, n;
+            int k;
+            idx[0] = mesh->indices[i];
+            idx[1] = mesh->indices[i + 1];
+            idx[2] = mesh->indices[i + 2];
+            if ((idx[0] < base || idx[0] >= block_end) &&
+                (idx[1] < base || idx[1] >= block_end) &&
+                (idx[2] < base || idx[2] >= block_end)) {
+                continue;
+            }
+            a = mesh->vertices[idx[0]].position;
+            b = mesh->vertices[idx[1]].position;
+            c = mesh->vertices[idx[2]].position;
+            /* Sem normalizar: magnitude = 2*area, pondera sozinho. */
+            n = mge_vec3_cross(mge_vec3_sub(b, a), mge_vec3_sub(c, a));
+            for (k = 0; k < 3; k++) {
+                if (idx[k] >= base && idx[k] < block_end) {
+                    acc[idx[k] - base][0] += n.x;
+                    acc[idx[k] - base][1] += n.y;
+                    acc[idx[k] - base][2] += n.z;
+                }
+            }
+        }
+        for (i = base; i < block_end; i++) {
+            mge_vec3 n = mge_vec3_make(acc[i - base][0], acc[i - base][1],
+                                       acc[i - base][2]);
+            mge_mesh_set_vertex_normal(mesh, i, n);
+            if (mesh->normals[i].nx != 0 || mesh->normals[i].ny != 0 ||
+                mesh->normals[i].nz != 0) {
+                written++;
+            }
+        }
+    }
+    return written;
+}
+
+unsigned mge_mesh_validate(const mge_mesh *mesh)
+{
+    unsigned problems = 0;
+    int i;
+    if (!mesh) {
+        return MGE_MESH_ERR_NULL;
+    }
+    if (!mesh_counts_sane(mesh)) {
+        /* Contagem absurda: nao da para varrer os arrays com
+         * seguranca, reporta so isso. */
+        return MGE_MESH_ERR_COUNTS;
+    }
+    for (i = 0; i < mesh->vertex_count; i++) {
+        const mge_vertex *v = &mesh->vertices[i];
+        float len_sq;
+        if (!isfinite(v->position.x) || !isfinite(v->position.y) ||
+            !isfinite(v->position.z) || !isfinite(v->u) ||
+            !isfinite(v->v)) {
+            problems |= MGE_MESH_ERR_NONFINITE;
+        }
+        len_sq = mge_vec3_length_sq(
+            mge_normal_unpack(mesh->normals[i]));
+        if (len_sq > 0.0f && (len_sq < 0.72f || len_sq > 1.32f)) {
+            problems |= MGE_MESH_ERR_NORMAL;
+        }
+    }
+    for (i = 0; i < mesh->index_count; i++) {
+        if (mesh->indices[i] >= mesh->vertex_count) {
+            problems |= MGE_MESH_ERR_INDEX;
+            break;
+        }
+    }
+    if (!(problems & MGE_MESH_ERR_INDEX)) {
+        for (i = 0; i < mesh->index_count; i += 3) {
+            mge_vec3 a = mesh->vertices[mesh->indices[i]].position;
+            mge_vec3 b = mesh->vertices[mesh->indices[i + 1]].position;
+            mge_vec3 c = mesh->vertices[mesh->indices[i + 2]].position;
+            mge_vec3 n = mge_vec3_cross(mge_vec3_sub(b, a),
+                                        mge_vec3_sub(c, a));
+            if (mge_vec3_length_sq(n) == 0.0f) {
+                problems |= MGE_MESH_WARN_DEGENERATE;
+                break;
+            }
+        }
+    }
+    for (i = 0; i < mesh->material_count; i++) {
+        if (!mge_material_is_valid(&mesh->materials[i])) {
+            problems |= MGE_MESH_ERR_MATERIAL;
+            break;
+        }
+    }
+    for (i = 0; i < mesh->submesh_count; i++) {
+        const mge_submesh *s = &mesh->submeshes[i];
+        if (s->index_start < 0 || s->index_count < 0 ||
+            s->index_count % 3 != 0 ||
+            s->index_start > mesh->index_count ||
+            s->index_count > mesh->index_count - s->index_start ||
+            s->material_id < -1 ||
+            s->material_id >= mesh->material_count) {
+            problems |= MGE_MESH_ERR_SUBMESH;
+            break;
+        }
+    }
+    return problems;
+}
+
+/* --- Cache de vertices (FIFO) ---------------------------------------- */
+
+#define MGE_CACHE_MAX 64
+
+static int cache_contains(const unsigned short *cache, int count, int v)
+{
+    int i;
+    for (i = 0; i < count; i++) {
+        if (cache[i] == (unsigned short)v) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Insere no FIFO circular; retorna 1 se foi miss. */
+static int cache_touch(unsigned short *cache, int *count, int *next,
+                       int cache_size, int v)
+{
+    if (cache_contains(cache, *count, v)) {
+        return 0;
+    }
+    if (*count < cache_size) {
+        cache[(*count)++] = (unsigned short)v;
+    } else {
+        cache[*next] = (unsigned short)v;
+        *next = (*next + 1) % cache_size;
+    }
+    return 1;
+}
+
+static int cache_size_sane(int cache_size)
+{
+    return cache_size >= 4 && cache_size <= MGE_CACHE_MAX;
+}
+
+float mge_mesh_vertex_cache_acmr(const mge_mesh *mesh, int cache_size)
+{
+    unsigned short cache[MGE_CACHE_MAX];
+    int count = 0, next = 0, misses = 0, i;
+    if (!mesh_counts_sane(mesh) || !cache_size_sane(cache_size) ||
+        mesh->index_count == 0) {
+        return -1.0f;
+    }
+    for (i = 0; i < mesh->index_count; i++) {
+        if (mesh->indices[i] >= mesh->vertex_count) {
+            return -1.0f;
+        }
+        misses += cache_touch(cache, &count, &next, cache_size,
+                              mesh->indices[i]);
+    }
+    return (float)misses / (float)(mesh->index_count / 3);
+}
+
+/* Reordena [start, start+count) in-place por selecao gulosa: a
+ * cada posicao, traz para ela o triangulo restante com mais
+ * vertices no cache (empate: o primeiro). */
+static void optimize_range(mge_mesh *mesh, int start, int count,
+                           int cache_size)
+{
+    unsigned short cache[MGE_CACHE_MAX];
+    int cached = 0, next = 0, pos, i, k;
+    for (pos = start; pos < start + count; pos += 3) {
+        int best = pos, best_score = -1;
+        for (i = pos; i < start + count; i += 3) {
+            int score = 0;
+            for (k = 0; k < 3; k++) {
+                if (cache_contains(cache, cached, mesh->indices[i + k])) {
+                    score++;
+                }
+            }
+            if (score > best_score) {
+                best_score = score;
+                best = i;
+                if (score == 3) {
+                    break; /* nao da para melhorar */
+                }
+            }
+        }
+        if (best != pos) {
+            for (k = 0; k < 3; k++) {
+                unsigned short tmp = mesh->indices[pos + k];
+                mesh->indices[pos + k] = mesh->indices[best + k];
+                mesh->indices[best + k] = tmp;
+            }
+        }
+        for (k = 0; k < 3; k++) {
+            cache_touch(cache, &cached, &next, cache_size,
+                        mesh->indices[pos + k]);
+        }
+    }
+}
+
+float mge_mesh_optimize_vertex_cache(mge_mesh *mesh, int cache_size)
+{
+    int i;
+    if (!mesh_counts_sane(mesh) || !cache_size_sane(cache_size) ||
+        mesh->index_count == 0 ||
+        (mge_mesh_validate(mesh) & MGE_MESH_ERROR_MASK) != 0) {
+        return -1.0f;
+    }
+    if (mesh->submesh_count == 0) {
+        optimize_range(mesh, 0, mesh->index_count, cache_size);
+    } else {
+        for (i = 0; i < mesh->submesh_count; i++) {
+            optimize_range(mesh, mesh->submeshes[i].index_start,
+                           mesh->submeshes[i].index_count, cache_size);
+        }
+    }
+    return mge_mesh_vertex_cache_acmr(mesh, cache_size);
+}
+
+/* Fecha uma malha gerada por codigo: 1 material padrao + 1 submesh
+ * cobrindo tudo + bounds. Se algo falhar (nao deve: malha recem
+ * criada e valida), a geometria continua utilizavel do jeito
+ * antigo, sem submesh. */
+static void finish_generated(mge_mesh *mesh)
+{
+    mge_material material;
+    int slot;
+    mge_material_default(&material);
+    slot = mge_mesh_add_material(mesh, &material);
+    if (slot >= 0) {
+        mge_mesh_add_submesh(mesh, 0, mesh->index_count, slot);
+    }
+    mge_mesh_compute_bounds(mesh);
+}
+
 int mge_mesh_make_cube(mge_mesh *mesh, float size)
 {
     static const float faces[6][4][3] = {
@@ -46,6 +581,11 @@ int mge_mesh_make_cube(mge_mesh *mesh, float size)
     static const unsigned char tint[6][3] = {
         { 255, 90, 90 }, { 90, 255, 90 }, { 90, 90, 255 },
         { 255, 220, 90 }, { 90, 255, 255 }, { 255, 90, 255 }
+    };
+    /* Normal de cada face, na ordem de `faces`: +Z -Z +X -X +Y -Y. */
+    static const float face_normal[6][3] = {
+        { 0, 0, 1 }, { 0, 0, -1 }, { 1, 0, 0 },
+        { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }
     };
     float h = size * 0.5f;
     int f, i;
@@ -62,8 +602,15 @@ int mge_mesh_make_cube(mge_mesh *mesh, float size)
             v.r = tint[f][0];
             v.g = tint[f][1];
             v.b = tint[f][2];
-            if (mge_mesh_add_vertex(mesh, v) < 0) {
-                return 0;
+            {
+                int vi = mge_mesh_add_vertex(mesh, v);
+                if (vi < 0) {
+                    return 0;
+                }
+                mge_mesh_set_vertex_normal(
+                    mesh, vi,
+                    mge_vec3_make(face_normal[f][0], face_normal[f][1],
+                                  face_normal[f][2]));
             }
         }
         if (!mge_mesh_add_triangle(mesh, base, base + 1, base + 2) ||
@@ -71,6 +618,7 @@ int mge_mesh_make_cube(mge_mesh *mesh, float size)
             return 0;
         }
     }
+    finish_generated(mesh);
     return 1;
 }
 
@@ -332,6 +880,11 @@ int mge_mesh_make_box(mge_mesh *mesh, float sx, float sy, float sz,
         { { -1, -1, -1 }, { 1, -1, -1 }, { 1, -1, 1 }, { -1, -1, 1 } }
     };
     static const float light[6] = { 0.85f, 0.65f, 0.75f, 0.55f, 1.0f, 0.4f };
+    /* Normal de cada face, na ordem de `faces`: +Z -Z +X -X +Y -Y. */
+    static const float face_normal[6][3] = {
+        { 0, 0, 1 }, { 0, 0, -1 }, { 1, 0, 0 },
+        { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }
+    };
     int f, i;
     if (sx <= 0.0f || sy <= 0.0f || sz <= 0.0f) {
         return 0;
@@ -349,8 +902,15 @@ int mge_mesh_make_box(mge_mesh *mesh, float sx, float sy, float sz,
             v.r = (unsigned char)(r * light[f]);
             v.g = (unsigned char)(g * light[f]);
             v.b = (unsigned char)(b * light[f]);
-            if (mge_mesh_add_vertex(mesh, v) < 0) {
-                return 0;
+            {
+                int vi = mge_mesh_add_vertex(mesh, v);
+                if (vi < 0) {
+                    return 0;
+                }
+                mge_mesh_set_vertex_normal(
+                    mesh, vi,
+                    mge_vec3_make(face_normal[f][0], face_normal[f][1],
+                                  face_normal[f][2]));
             }
         }
         if (!mge_mesh_add_triangle(mesh, base, base + 1, base + 2) ||
@@ -358,6 +918,7 @@ int mge_mesh_make_box(mge_mesh *mesh, float sx, float sy, float sz,
             return 0;
         }
     }
+    finish_generated(mesh);
     return 1;
 }
 
@@ -387,6 +948,15 @@ int mge_mesh_make_cylinder(mge_mesh *mesh, float radius, float height,
         v.position = mge_vec3_make(x, height * 0.5f, z);
         v.v = 1.0f;
         if (mge_mesh_add_vertex(mesh, v) < 0) return 0;
+        /* Normal radial da lateral nos dois vertices do anel. O
+         * anel e compartilhado com as tampas, entao a borda da
+         * tampa herda a normal radial (compromisso da topologia
+         * atual, sem duplicar vertice); so os centros das tampas
+         * tem normal +-Y exata. */
+        mge_mesh_set_vertex_normal(mesh, mesh->vertex_count - 2,
+                                   mge_vec3_make(cosf(a), 0.0f, sinf(a)));
+        mge_mesh_set_vertex_normal(mesh, mesh->vertex_count - 1,
+                                   mge_vec3_make(cosf(a), 0.0f, sinf(a)));
     }
     for (i = 0; i < sides; i++) {
         int b0 = i * 2, t0 = i * 2 + 1, b1 = i * 2 + 2, t1 = i * 2 + 3;
@@ -408,6 +978,10 @@ int mge_mesh_make_cylinder(mge_mesh *mesh, float radius, float height,
         v.b = (unsigned char)(b * 0.4f);
         bottom_center = mge_mesh_add_vertex(mesh, v);
         if (top_center < 0 || bottom_center < 0) return 0;
+        mge_mesh_set_vertex_normal(mesh, top_center,
+                                   mge_vec3_make(0.0f, 1.0f, 0.0f));
+        mge_mesh_set_vertex_normal(mesh, bottom_center,
+                                   mge_vec3_make(0.0f, -1.0f, 0.0f));
     }
     for (i = 0; i < sides; i++) {
         int b0 = i * 2, t0 = i * 2 + 1, b1 = i * 2 + 2, t1 = i * 2 + 3;
@@ -416,6 +990,7 @@ int mge_mesh_make_cylinder(mge_mesh *mesh, float radius, float height,
             return 0;
         }
     }
+    finish_generated(mesh);
     return 1;
 }
 

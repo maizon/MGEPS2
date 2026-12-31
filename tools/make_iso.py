@@ -3,6 +3,21 @@
 
 Uso:
     python3 tools/make_iso.py <elf> <saida.iso> [--vmode NTSC|PAL]
+                               [--media cd|dvd] [--strict-opl]
+
+OPL (Open PS2 Loader) -- regra de TODAS as builds:
+  * Nome do arquivo: MGES_001.00.<TITULO>.iso, no maximo 32
+    caracteres no total (ex.: MGES_001.00.MGEPS2_0056.iso).
+    Nomes longos tipo MGEPS2-0056-...-decimado.iso (39 chars)
+    podem nao listar no OPL.
+  * Pasta pela midia/tamanho: imagem < 700 MiB vai na pasta CD
+    do OPL; > 700 MiB vai na pasta DVD. Nossa ISO tem ~4 MB,
+    entao e CD -- colocar na pasta DVD pode nao reconhecer.
+  * --media dvd forca imagem DVD de verdade: preenche (padding
+    de zeros, volume ISO9660 incluido) ate passar de 700 MiB,
+    para quem quer usar a pasta DVD mesmo assim. Gera arquivo
+    de ~700 MB; o padrao continua CD (~4 MB, pasta CD).
+  * --strict-opl faz a ferramenta recusar nome fora do padrao.
 
 A imagem contem apenas dois arquivos na raiz:
 
@@ -31,6 +46,7 @@ ver docs/ISO_BOOT.md.
 """
 
 import argparse
+import re
 import struct
 import sys
 from pathlib import Path
@@ -54,6 +70,34 @@ APPLICATION_ID = "MGEPS2"
 
 EXEC_NAME = "MGES_001.00;1"
 CNF_NAME = "SYSTEM.CNF;1"
+GAME_ID = "MGES_001.00"
+
+# OPL: imagem abaixo de 700 MiB e midia CD (pasta CD); acima, DVD
+# (pasta DVD). Ver docs/ISO_BOOT.md.
+OPL_CD_MAX_BYTES = 700 * 1024 * 1024
+OPL_DVD_MIN_SECTORS = OPL_CD_MAX_BYTES // SECTOR + 1
+OPL_NAME_MAX = 32
+_OPL_NAME_RE = re.compile(r"^MGES_001\.00\.[A-Za-z0-9_]+\.iso$")
+
+
+def opl_folder(size_bytes):
+    """Pasta do OPL para uma imagem deste tamanho: 'CD' ou 'DVD'."""
+    return "CD" if size_bytes < OPL_CD_MAX_BYTES else "DVD"
+
+
+def opl_name_problems(filename):
+    """Problemas do nome do arquivo p/ o OPL listar a imagem.
+
+    Padrao aceito (inclusive OPL antigo): MGES_001.00.<TITULO>.iso
+    com no maximo 32 caracteres no total.
+    """
+    problems = []
+    if len(filename) > OPL_NAME_MAX:
+        problems.append("nome com %d caracteres (maximo %d no OPL)"
+                        % (len(filename), OPL_NAME_MAX))
+    if not _OPL_NAME_RE.match(filename):
+        problems.append("nome fora do padrao MGES_001.00.<TITULO>.iso")
+    return problems
 
 # Setores fixos do layout acima.
 SECTOR_PVD = 16
@@ -208,11 +252,14 @@ def system_cnf(vmode):
             "VMODE = %s\r\n" % vmode).encode("ascii")
 
 
-def build_iso(elf_bytes, vmode="NTSC", extras=()):
+def build_iso(elf_bytes, vmode="NTSC", extras=(), min_total_sectors=0):
     """Devolve os bytes completos da ISO para o ELF dado.
 
     extras: lista de (nome_no_disco, bytes), ex. AUDSRV.IRX;1,
     gravados depois do executavel.
+    min_total_sectors: preenche o fim do volume com setores zerados
+    ate este total (midia DVD do OPL usa OPL_DVD_MIN_SECTORS); o
+    volume space size do PVD acompanha o tamanho final.
     """
     if not elf_bytes.startswith(ELF_MAGIC):
         raise ValueError(
@@ -237,7 +284,7 @@ def build_iso(elf_bytes, vmode="NTSC", extras=()):
     for name, data in extras:
         extra_entries.append((cursor, len(data), name))
         cursor += (len(data) + SECTOR - 1) // SECTOR
-    total_sectors = cursor
+    total_sectors = max(cursor, min_total_sectors)
     table = path_table(big_endian=False)
 
     sectors = []
@@ -256,6 +303,8 @@ def build_iso(elf_bytes, vmode="NTSC", extras=()):
     for _name, data in extras:
         n = (len(data) + SECTOR - 1) // SECTOR
         sectors.append(data.ljust(n * SECTOR, b"\x00"))
+    if total_sectors > cursor:              # padding de midia (DVD)
+        sectors.append(b"\x00" * ((total_sectors - cursor) * SECTOR))
     iso = b"".join(sectors)
     assert len(iso) == total_sectors * SECTOR
     return iso
@@ -274,7 +323,20 @@ def main(argv=None):
                         metavar="NOME;1=CAMINHO",
                         help="arquivo extra na raiz, ex.: "
                              "--extra AUDSRV.IRX;1=build/audsrv.irx")
+    parser.add_argument("--media", choices=["cd", "dvd"], default="cd",
+                        help="cd (padrao): imagem pequena, pasta CD do "
+                             "OPL. dvd: padding ate >700 MiB, pasta DVD")
+    parser.add_argument("--strict-opl", action="store_true",
+                        help="recusa nome de saida fora do padrao OPL "
+                             "MGES_001.00.<TITULO>.iso (max 32 chars)")
     args = parser.parse_args(argv)
+
+    problems = opl_name_problems(Path(args.saida).name)
+    if problems and args.strict_opl:
+        print("erro: nome invalido p/ OPL: %s; use ex. "
+              "MGES_001.00.MGEPS2_0056.iso" % "; ".join(problems),
+              file=sys.stderr)
+        return 2
 
     elf_path = Path(args.elf)
     out_path = Path(args.saida)
@@ -302,7 +364,10 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
     try:
-        iso = build_iso(elf_bytes, args.vmode, extras)
+        iso = build_iso(
+            elf_bytes, args.vmode, extras,
+            min_total_sectors=(OPL_DVD_MIN_SECTORS
+                               if args.media == "dvd" else 0))
     except ValueError as exc:
         print("erro: %s" % exc, file=sys.stderr)
         return 2
@@ -320,6 +385,12 @@ def main(argv=None):
           % args.vmode)
     print("  tamanho: %d bytes (%d setores de %d)"
           % (len(iso), len(iso) // SECTOR, SECTOR))
+    print("  OPL: colocar na pasta %s (midia %s); nome padrao "
+          "MGES_001.00.<TITULO>.iso, max %d caracteres"
+          % (opl_folder(len(iso)), args.media.upper(), OPL_NAME_MAX))
+    if problems:
+        print("  AVISO OPL: %s -- renomeie p/ listar no OPL, ex. "
+              "MGES_001.00.MGEPS2_0056.iso" % "; ".join(problems))
     print("  nota: boot ainda nao provado no alvo; use Fast Boot "
           "(docs/ISO_BOOT.md)")
     return 0

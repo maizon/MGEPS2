@@ -23,3 +23,29 @@ foi preferida a pack genérico às pressas. Se um asset CC0/CC-BY
 entrar, registrar aqui URL, autor, licença e atribuição antes
 do uso. Referências de estudo (capturas/análises de jogos
 comerciais) ficam fora do repo e nunca viram asset.
+
+## Pipeline de modelos (rodada GPT-tudo, 2026-12-31)
+
+- Boneco jogável: KayKit Adventurers (Rogue), Kay Lousberg,
+  **CC0 1.0** (`assets/free-cc0/`, licença em
+  `KAYKIT-LICENSE.txt`). Convertido offline por
+  `tools/glb_bake.py`: clips Idle/Walking/Running/Jump/Punch
+  assados a 10 fps (posição int16 mm + cor RGB com shade),
+  **decimação por edge-collapse protegido** na bind pose
+  (weld por posição; componentes <200 tri congelados —
+  olhos/fivela/brincos; custo comprimento+cor) de
+  4.263 → 1.899 tri / 3.511 → 1.025 vértices, e **stripify**
+  bidirecional em segmentos ≤165 vértices com restart ADC
+  (2.976 vértices strip vs 12.789 em lista). Saída:
+  `src/platform/ps2/rogue_baked.h` (gerado, não editar).
+  Clustering foi testado e rejeitado (deformava rosto).
+- Malhas/materiais da engine: `include/mgeps2/mesh.h` +
+  `src/mesh.c` — normal int8 por vértice, submeshes com
+  material e bounds (AABB+esfera), material reutilizável
+  (albedo/alpha/textura/specular/emissive/flags env/fog/
+  transparente), normais suaves, validação e bounds.
+- VU1: microprograma honra ADC (code<0 = restart de strip,
+  AO=|code|); GIFtag troca PRIM lista↔tristrip por lote.
+- Ainda NÃO feito (honesto): strips da geometria do mundo
+  (cidade procedural continua lista), dual-issue/interleave
+  do VU1, double-buffer DMEM, lightmaps, skinning no VU1.

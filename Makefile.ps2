@@ -1,14 +1,19 @@
 # Build para o PS2 (EE). Requer PS2DEV/PS2SDK no ambiente.
 EE_BIN = build/mgeps2.elf
-EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/ee_chunk_cache.o build/ee_texquant.o build/ee_visgrid.o build/ee_mgtx.o build/ee_vu1_ref.o build/ee_clip.o build/ee_cmdlist.o build/ee_fmv_ipu.o build/ee_race.o build/ee_disc_stream.o build/vu1_transform.o build/audsrv_irx.o
+EE_OBJS = build/ps2_main.o build/ee_math3d.o build/ee_camera.o build/ee_mesh.o build/ee_arena.o build/ee_chunk.o build/ee_stream.o build/ee_collision.o build/ee_render_queue.o build/ee_vram.o build/ee_input.o build/ee_profiler.o build/ee_entity.o build/ee_chunk_io.o build/ee_animation.o build/ee_vehicle.o build/ee_audio.o build/ee_save.o build/ee_ai.o build/ee_script.o build/ee_hud.o build/ee_character.o build/ee_fmv.o build/ee_fx.o build/ee_chunk_cache.o build/ee_texquant.o build/ee_visgrid.o build/ee_mgtx.o build/ee_vu1_ref.o build/ee_clip.o build/ee_cmdlist.o build/ee_fmv_ipu.o build/ee_race.o build/ee_disc_stream.o build/ee_terrain.o build/ee_sky.o build/ee_lighting.o build/ee_material_presets.o build/ee_quality_governor.o build/ee_skinning.o build/vu1_transform.o build/audsrv_irx.o
 EE_LIBS = -ldraw -lgraph -lpacket -lpacket2 -ldma -lpad -lmc -laudsrv -lm
 EE_INCS += -Iinclude
 VMODE ?= NTSC
+# Midia OPL: cd (padrao, ~4 MB, pasta CD) ou dvd (padding >700 MiB,
+# pasta DVD). Ver docs/ISO_BOOT.md.
+MEDIA ?= cd
+# Nome que o OPL lista: GAMEID.TITULO.iso, max 32 caracteres.
+OPL_ISO = build/MGES_001.00.MGEPS2.iso
 
 all: $(EE_BIN) build/chunk0.mgck build/city.bin
 
 .PHONY: iso
-iso: build/mgeps2.iso
+iso: build/mgeps2.iso $(OPL_ISO)
 
 # Gera a ISO completa com todos os recursos que o runtime abre em cdrom0:.
 # Evita esquecer CITY.BIN ou CHUNK0.MGC ao montar a imagem manualmente.
@@ -16,13 +21,20 @@ build/mgeps2.iso: $(EE_BIN) build/audsrv.irx build/chunk0.mgck build/city.bin to
 	python3 tools/make_iso.py $(EE_BIN) $@ \
 	  --extra 'AUDSRV.IRX;1=build/audsrv.irx' \
 	  --extra 'CHUNK0.MGC;1=build/chunk0.mgck' \
-	  --extra 'CITY.BIN;1=build/city.bin' --vmode $(VMODE)
+	  --extra 'CITY.BIN;1=build/city.bin' --vmode $(VMODE) \
+	  --media $(MEDIA)
 
-build/ps2_main.o: src/platform/ps2/main.c
+# Copia com nome valido p/ OPL (regra de todas as builds entregues:
+# MGES_001.00.<TITULO>.iso, max 32 chars; pasta CD se <700 MiB).
+$(OPL_ISO): build/mgeps2.iso
+	cp $< $@
+	@echo "OPL: $@ -> pasta $(if $(filter dvd,$(MEDIA)),DVD,CD) do OPL"
+
+build/ps2_main.o: src/platform/ps2/main.c $(wildcard include/mgeps2/*.h) $(wildcard src/platform/ps2/*.h)
 	mkdir -p build
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
-build/ee_%.o: src/%.c
+build/ee_%.o: src/%.c $(wildcard include/mgeps2/*.h)
 	mkdir -p build
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 

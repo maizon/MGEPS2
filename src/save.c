@@ -120,6 +120,14 @@ int mge_save_deserialize(const uint8_t *in, int size, mge_save_data *out)
     parsed.slot = in[5];
     parsed.position = mge_vec3_make(get_f32(in + 8), get_f32(in + 12),
                                     get_f32(in + 16));
+    {   /* NaN/infinito no save v1 nao envenena o mundo. */
+        uint32_t bx = get_u32(in + 8), by = get_u32(in + 12),
+                 bz = get_u32(in + 16);
+        if ((bx & 0x7f800000u) == 0x7f800000u ||
+            (by & 0x7f800000u) == 0x7f800000u ||
+            (bz & 0x7f800000u) == 0x7f800000u)
+            return MGE_SAVE_ERR_DATA;
+    }
     parsed.health = (int32_t)get_u32(in + 20);
     parsed.money = (int32_t)get_u32(in + 24);
     parsed.progress = (int32_t)get_u32(in + 28);

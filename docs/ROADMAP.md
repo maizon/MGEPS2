@@ -31,3 +31,6 @@
 - [ ] Objetos interativos / veículo simples
 - [x] HUD/radar, menu (lógica), save no memory card (só compilando)
 - [ ] Áudio: efeitos + música em streaming
+
+## Futuro registrado (2026-12-30, ordem do Maicon)
+- Boneco a pé: andar, pular e bater (combate corpo a corpo), com animações próprias. Entrar depois do mapa grande/relevo provados no alvo, um sistema por lote, sem quebrar a base.

@@ -114,13 +114,31 @@ jogo comercial, sem depender de share de rede virar device
 para o ELF. O perfil de mídia padrão do núcleo é DISCO/OPL
 (`MGE_MEDIA_DISC`, orçamento conservador de 2,75 MiB/s).
 
-1. Coloque a ISO onde o OPL lê jogos (HD interno/USB, pasta
-   `DVD` conforme o modo), nome qualquer com `.iso`; quem
-   manda é o `SYSTEM.CNF` de dentro, apontando para
-   `MGES_001.00;1`.
-2. Inicie a ISO pela lista do OPL.
+**Regra de todas as builds (2026-12-31, ISO não listava no OPL):**
+
+1. **Nome do arquivo:** `MGES_001.00.<TITULO>.iso`, no máximo
+   **32 caracteres** no total (ex.: `MGES_001.00.MGEPS2_0056.iso`).
+   Nomes longos de build (`MGEPS2-0056-gpt-tudo-strip-decimado.iso`,
+   39 chars) podem não aparecer na lista do OPL. O
+   `tools/make_iso.py` avisa nome fora do padrão e
+   `--strict-opl` recusa gerar.
+2. **Pasta pela mídia/tamanho:** imagem **< 700 MiB vai na pasta
+   `CD`** do OPL; **> 700 MiB vai na pasta `DVD`**. Nossa ISO tem
+   ~4 MB, ou seja, é mídia **CD** — colocar na pasta `DVD` pode
+   não reconhecer. Quem faz questão da pasta `DVD` gera imagem
+   DVD de verdade com padding: `make -f Makefile.ps2 iso MEDIA=dvd`
+   (arquivo de ~700 MB; o padrão continua CD).
+3. Dentro da ISO quem manda é o `SYSTEM.CNF`, apontando
+   `BOOT2 = cdrom0:\MGES_001.00;1` (conferido byte a byte nos
+   testes). O `make -f Makefile.ps2 iso` já entrega a cópia com
+   nome válido em `build/MGES_001.00.MGEPS2.iso`.
+4. USB: FAT32, arquivo desfragmentado e dispositivo USB ativado
+   nas configurações do OPL (MANUAL ou AUTO), senão a lista nem
+   aparece.
+5. Inicie a ISO pela lista do OPL.
 
 Também aqui: caminho descrito, **boot ainda não provado** nesse alvo.
+Conferência automática das regras: `python3 tests/test_opl_iso.py`.
 
 ## Checklist de prova (para o Maicon mandar de volta)
 
@@ -331,3 +349,25 @@ overlay: debug → HUD mínimo (modo foto) → desligado.
 Checklist novo: contagem/GO, checkpoints, motor/batida
 audíveis, cone derrubando, câmera sem atravessar prédio e
 nenhum triângulo atravessando a tela.
+
+### Se ainda nao listar no OPL (2026-12-31, segunda vez)
+
+Conferido no codigo-fonte do OPL (`src/supportbase.c`): ISO com
+nome antigo `MGES_001.00.<TITULO>.iso` dentro de `CD/` lista **so
+pelo nome** (`isValidIsoName`), sem abrir a imagem. Logo, se nao
+lista, a causa esta fora da ISO: pasta errada (DVD em vez de CD,
+ou fora da raiz/prefixo), dispositivo nao ativado, lista errada
+(USB x SMB x MX4SIO), cache `games.bin` velho dentro de CD/DVD,
+arquivo renomeado no download (ex.: `... (1).iso`) ou fragmentacao.
+
+Pacote pronto p/ copiar (metodo A + plano B USBExtreme):
+
+```sh
+python3 tools/make_opl_package.py <iso> <pasta_saida>
+# gera CD/MGES_001.00.MGEPS2.iso, ALTERNATIVO-UL/ul.cfg +
+# ul.<CRC>.MGES_001.00.00 (CRC USBA_crc32 do OPL) e LEIA-ME-OPL.txt
+```
+
+Plano B: conteudo de `ALTERNATIVO-UL` na **raiz** do pendrive --
+o OPL lista pelo `ul.cfg` (`sbReadList`), caminho diferente do
+scan de ISO. Nao sobrescrever um `ul.cfg` existente do usuario.

@@ -62,6 +62,76 @@ typedef struct {
  * meio-dia, entardecer, noite. */
 mge_fx_daylight mge_fx_daylight_at(float hour);
 
+/* ---- Sombras projetadas/de contato ---- */
+
+/* Projecao de um objeto de altura `height` sobre um receptor
+ * horizontal. `sun_dir` aponta PARA o sol. O deslocamento e
+ * limitado para sol baixo nao gerar sombra infinita; alpha e
+ * raio ja trazem o amolecimento (penumbra) dessa situacao. */
+typedef struct {
+    float offset_x;
+    float offset_z;
+    float length;
+    float alpha_scale;  /* 0..1 */
+    float radius_scale; /* >= 1 */
+} mge_fx_shadow_projection;
+
+mge_fx_shadow_projection mge_fx_shadow_project(float height,
+                                                mge_vec3 sun_dir,
+                                                float max_length);
+
+/* Fade suave 1 -> 0 entre fade_start e fade_end (metros), para
+ * LOD de sombra nao nascer/sumir de repente. dist_sq evita sqrt
+ * nos emissores que ja trabalham com distancia ao quadrado. */
+float mge_fx_shadow_distance_fade(float dist_sq, float fade_start,
+                                  float fade_end);
+
+/* Alpha final de sombra no GS (0..96; 128 seria opaco). Combina
+ * alpha base, fade de LOD e forca da projecao sem estourar. */
+uint8_t mge_fx_shadow_alpha(uint8_t base_alpha, float distance_fade,
+                            float projection_alpha);
+
+typedef struct {
+    float x;
+    float z;
+} mge_fx_xz;
+
+/* Casco convexo (3..6 pontos, ordem ao redor) da pegada AABB
+ * extrudada pelo deslocamento da sombra. Funciona para sol em
+ * qualquer quadrante; o centroide sai em `centroid` se != NULL.
+ * Retorna a quantidade de pontos, ou 0 para entrada invalida. */
+int mge_fx_shadow_aabb_polygon(float min_x, float min_z,
+                               float max_x, float max_z,
+                               float offset_x, float offset_z,
+                               mge_fx_xz out[6], mge_fx_xz *centroid);
+
+/* ---- Reflexos (envmap/especular/agua) ---- */
+
+/* Amostra de reflexo dependente da vista. `view_dir` aponta da
+ * superficie PARA a camera e `sun_dir` para o sol. u/v sao
+ * equiretangulares do vetor refletido (u da volta em 0..1; quem
+ * usa atlas/envmap proprio pode deslocar/escalar). fresnel,
+ * specular e energy ficam em 0..1. roughness/strength em 0..1. */
+typedef struct {
+    mge_vec3 reflected;
+    float u;
+    float v;
+    float fresnel;
+    float specular;
+    float energy;
+} mge_fx_reflection;
+
+mge_fx_reflection mge_fx_reflection_sample(mge_vec3 normal,
+                                           mge_vec3 view_dir,
+                                           mge_vec3 sun_dir,
+                                           float roughness,
+                                           float strength);
+
+/* Normal analitica de agua (3 ondas direcionais baratas, sem
+ * textura nem estado). amplitude 0 = superficie plana (0,1,0). */
+mge_vec3 mge_fx_water_normal(float x, float z, float time_seconds,
+                             float amplitude);
+
 /* ---- Cache de texturas (VRAM) ---- */
 
 #define MGE_FX_TEX_CACHE_SLOTS 64

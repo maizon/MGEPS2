@@ -26,8 +26,14 @@ void mge_profiler_record(mge_profiler *profiler, const char *name, float ms)
         section->samples = 0;
     }
     section->samples++;
-    section->average_ms += (ms - section->average_ms) / (float)section->samples;
+    /* Media movel (janela ~30): media desde o boot escondia
+     * regressao recente e contaminava com o boot. */
+    {
+        float n = section->samples < 30 ? (float)section->samples : 30.0f;
+        section->average_ms += (ms - section->average_ms) / n;
+    }
     if (ms > section->worst_ms) section->worst_ms = ms;
+    else section->worst_ms += (ms - section->worst_ms) / 120.0f;
 }
 
 float mge_profiler_total_average_ms(const mge_profiler *profiler)
