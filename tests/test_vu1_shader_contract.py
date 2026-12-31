@@ -43,6 +43,12 @@ assert "for (j = run_start; j < i; j++)" in MAIN
 assert "for (j = run_start; j + 2 < n; j++)" in MAIN
 assert "batch_drop_tris += i - run_start" not in MAIN
 
+# O caminho otimizado do terreno distante ja chega sombreado; a flag
+# explicita impede que batch_vertex aplique Gouraud duas vezes.
+assert "int pre_shaded)" in MAIN
+assert "if (!pre_shaded)" in MAIN
+assert "dep[k], invw[k], 1);" in MAIN
+
 # Os dois caminhos opacos (estatico e modelo) usam o mesmo fog.
 assert VU1.count("loi\t4900") == 2
 
