@@ -124,8 +124,7 @@ mge_vu1_vert:
 	sub.w	VF29, VF30, VF19	NOP
 	mul.xyz	VF26, VF26, VF05	NOP
 	NOP	lq	VF15, 21(VI00)
-	mul.xyz	VF23, VF23, VF16	NOP	mini.xyz	VF23, VF23, VF15	NOP
-
+	mul.xyz	VF23, VF23, VF16	NOP
 	mini.xyz	VF23, VF23, VF15	NOP
 	mulx.x	VF29, VF28, VF27x	loi	16384
 	muli.w	VF29, VF29, I	NOP
@@ -275,8 +274,7 @@ mge_vu1_vert_model:
 	mul.x	VF28, VF27, VF27	loi	16384
 	add.y	VF20, VF24, VF00	NOP
 	NOP	lq	VF15, 21(VI00)
-	mul.xyz	VF23, VF23, VF16	NOP	mini.xyz	VF23, VF23, VF15	NOP
-
+	mul.xyz	VF23, VF23, VF16	NOP
 	mini.xyz	VF23, VF23, VF15	NOP
 	mul.xyz	VF26, VF26, VF05	NOP
 	mulx.x	VF29, VF28, VF27x	NOP
