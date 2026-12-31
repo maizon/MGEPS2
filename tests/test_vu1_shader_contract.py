@@ -12,8 +12,8 @@ VU1 = (ROOT / "src/platform/ps2/vu1_transform.vsm").read_text(encoding="utf-8")
 assert re.search(r"dist_sq\s*-\s*4900\.0f\)\s*/\s*16125\.0f", MAIN)
 assert "q[6].f[3] = 4900.0f;" in MAIN
 assert "q[7].f[3] = 1.0f / 16125.0f;" in MAIN
-assert len(re.findall(r"\\bloi\\s+4900\\b", VU1)) == 2
-assert not re.search(r"\\bloi\\s+2025\\b", VU1)
+assert VU1.count("loi\t4900") == 2
+assert "loi\t2025" not in VU1
 
 # O shader deve manter os dois caminhos opacos (estatico e modelo)
 # alinhados; ambos calculam fog a partir da distancia ao observador.
