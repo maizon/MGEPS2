@@ -2008,17 +2008,22 @@ static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
         batch->strip_seg_count >= batch->strip_seg_cap ||
         !mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, n))
         return 0;
+    /* Validate the whole strip before changing vu_count: a bad
+     * vertex must not leave a partial, unregistered strip tail. */
+    for (i = 0; i < n; i++) {
+        const emit_vertex *v = &verts[i];
+        if (!mge_batch_float_valid(v->pos.x) ||
+            !mge_batch_float_valid(v->pos.y) ||
+            !mge_batch_float_valid(v->pos.z) ||
+            !mge_batch_float_valid(v->u) ||
+            !mge_batch_float_valid(v->v) ||
+            !mge_batch_float_valid(v->normal.x) ||
+            !mge_batch_float_valid(v->normal.y) ||
+            !mge_batch_float_valid(v->normal.z))
+            return 0;
+    }
     for (i = 0; i < n; i++) {
         emit_vertex v = verts[i];
-        if (!mge_batch_float_valid(v.pos.x) ||
-            !mge_batch_float_valid(v.pos.y) ||
-            !mge_batch_float_valid(v.pos.z) ||
-            !mge_batch_float_valid(v.u) ||
-            !mge_batch_float_valid(v.v) ||
-            !mge_batch_float_valid(v.normal.x) ||
-            !mge_batch_float_valid(v.normal.y) ||
-            !mge_batch_float_valid(v.normal.z))
-            return 0;
         if (i < 2) v.a = 0; /* ADC: 2 primeiros nao geram tri */
         batch->vu_verts[batch->vu_count++] = v;
     }
