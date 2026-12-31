@@ -40,6 +40,7 @@ test: build/test_core build/test_systems build/test_chunk_io build/test_anim_veh
 	python3 tests/test_pack_city.py
 	python3 tests/test_chunk_tool.py
 	python3 tests/test_texture_tool.py
+	python3 tests/test_vu1_shader_contract.py
 	python3 tools/chunk_tool.py /tmp/mgeps2_chunk_teste.bin > /dev/null
 	python3 tools/chunk_tool.py --check /tmp/mgeps2_chunk_teste.bin > /dev/null
 	./build/test_chunk_io /tmp/mgeps2_chunk_teste.bin
