@@ -326,6 +326,13 @@ mge_vu1_vert_model:
 	NOP	NOP
 	NOP	NOP
 	NOP	NOP
+; MODEL path: code=-1 yields 2 in VF29.w; scale it to 32768
+; (XYZ2 ADC bit 15), matching the static loop. Without this,
+; character strip segments are connected by spurious triangles.
+	NOP	loi	16384
+	muli.w	VF29, VF29, I	NOP
+	NOP	NOP
+	NOP	NOP
 	max.w	VF29, VF29, VF17	NOP
 	NOP	NOP
 	NOP	NOP
