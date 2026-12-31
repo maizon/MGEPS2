@@ -29,6 +29,9 @@ static mge_gclip_vertex vtx(float x, float y, float z)
     v.position.x = x;
     v.position.y = y;
     v.position.z = z;
+    v.normal.x = 0.1f + x * 0.2f;
+    v.normal.y = 0.5f + y * 0.1f;
+    v.normal.z = -0.2f + z * 0.05f;
     v.u = x * 0.25f + 0.5f;
     v.v = y * 0.25f + 0.5f;
     v.r = 100.0f + 40.0f * x;
@@ -120,6 +123,12 @@ static int test_clip_near_quad(void)
         CHECK(out[i].position.z <= -1.0f + 1e-5f);
         CHECK(out[i].position.z >= -10.0f - 1e-5f);
         /* Interpolacao coerente em todo vertice de saida. */
+        CHECK(near_f(out[i].normal.x,
+                     0.1f + out[i].position.x * 0.2f));
+        CHECK(near_f(out[i].normal.y,
+                     0.5f + out[i].position.y * 0.1f));
+        CHECK(near_f(out[i].normal.z,
+                     -0.2f + out[i].position.z * 0.05f));
         CHECK(near_f(out[i].u, out[i].position.x * 0.25f + 0.5f));
         CHECK(near_f(out[i].v, out[i].position.y * 0.25f + 0.5f));
         CHECK(near_f(out[i].r, 100.0f + 40.0f * out[i].position.x));
@@ -286,6 +295,9 @@ static int test_clip_degenerate_nan(void)
     tri[1] = vtx(1.0f, 0.0f, -2.0f);
     tri[2] = vtx(0.0f, 1.0f, -2.0f);
     tri[1].position.x = NAN;
+    CHECK(mge_gclip_triangle(planes, 1, tri, out, NULL) == -1);
+    tri[1] = vtx(1.0f, 0.0f, -2.0f);
+    tri[1].normal.y = NAN;
     CHECK(mge_gclip_triangle(planes, 1, tri, out, NULL) == -1);
     CHECK(mge_gclip_classify_triangle(planes, 1, tri) == -1);
     tri[1] = vtx(1.0f, 0.0f, -2.0f);
