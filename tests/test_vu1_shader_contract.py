@@ -26,13 +26,13 @@ assert "addw.w\tVF23, VF00, VF15w" not in VU1
 assert "q[21].f[0] = 1.22f;" in MAIN
 assert "q[21].f[1] = 1.15f;" in MAIN
 assert "q[21].f[2] = 1.12f;" in MAIN
-assert VU1.count("mini.xyz\tVF23, VF23, VF15") == 2
-assert VU1.count("lq\tVF15, 21(VI00)") == 2
+assert VU1.count("mini.xyz\tVF23, VF23, VF17") == 2
+assert VU1.count("lq\tVF17, 21(VI00)") == 2
 shader_lines = VU1.splitlines()
-for marker in ("mini.xyz\tVF23, VF23, VF15",):
+for marker in ("mini.xyz\tVF23, VF23, VF17",):
     clamp_lines = [i for i, line in enumerate(shader_lines) if marker in line]
     load_lines = [i for i, line in enumerate(shader_lines)
-                  if "lq\tVF15, 21(VI00)" in line]
+                  if "lq\tVF17, 21(VI00)" in line]
     assert len(clamp_lines) == len(load_lines) == 2
     assert all(clamp - load >= 5
                for load, clamp in zip(load_lines, clamp_lines))
@@ -76,5 +76,49 @@ assert "b_shadow.vu_alpha = 0;" in MAIN
 assert "b_alpha.vu_alpha = 0;" in MAIN
 assert "b_glow.vu_alpha = 0;" in MAIN
 assert "cfg_fps_cap == 60 ? 16.67f : 33.33f" in MAIN
+
+# Captura de equivalencia: cena congelada, VU alterna por frames,
+# marcador de fase. So existe em build EQUIV=1 (Makefile.ps2).
+assert "#if MGE_EQUIV_CAPTURE" in MAIN
+assert "vu_enabled = ((frame_count / 120) % 2) != 0;" in MAIN
+assert "elapsed = 2.0f;" in MAIN
+assert "MGE_EQUIV_CAPTURE=1" in (
+    ROOT / "Makefile.ps2").read_text(encoding="utf-8")
+
+# Regressoes 0484: caps nao sobrescrevem fill (VF15), loop modelo
+# nao cai no alpha, PATH3 mascarado durante XGKICK, far-band e
+# skip-guard seguros, prim_sprite_a inicializado por completo.
+assert VU1.count("lq\tVF17, 21(VI00)") == 2
+assert "lq\tVF15, 21(VI00)" not in VU1
+assert VU1.count("mini.xyz\tVF23, VF23, VF17") == 2
+assert "ibgtz\tVI03, mge_vu1_vert_model\n\tNOP\tNOP\n\tNOP\tb\tmge_vu1_done" in VU1
+assert "packet2_vif_mskpath3(pkt, 1, 0);" in MAIN
+assert "packet2_vif_mskpath3(pkt, 0, 0);" in MAIN
+assert "packet2_vif_flush(pkt, 0);" in MAIN
+assert "pcz[0] > pcw[0] && pcz[1] > pcw[1]" in MAIN
+assert "batch_skip_guard = 0; /* esfera cortada" in MAIN
+assert "have_clip = 1;" in MAIN
+assert MAIN.index("prim_sprite.colorfix = PRIM_UNFIXED;") < \
+    MAIN.index("prim_sprite_a = prim_sprite;")
+
+# Alinhamento TTE (0484b): tag avanca 8 B e cada VIF code 4 B,
+# entao cada CNT fecha com exatamente 2 codes. NOP a mais apos
+# MSKPATH3 desalinhava o close_tag e o assert abortava para o
+# browser na fase VU1 (captura equiv0484 t22+).
+assert "packet2_vif_mskpath3(pkt, 0, 0);\n    packet2_chain_close_tag(pkt);" in MAIN
+assert "packet2_vif_mskpath3(pkt, 1, 0);\n            packet2_vif_nop" not in MAIN
+assert "if (sent != 0)\n            packet2_vif_nop(pkt, 0);" in MAIN
+
+# Dot/fog 0488: mulax/madday/maddz com broadcast NAO e produto
+# escalar: ACC.x acumulava nx*(sx+sy+sz) (terreno nx~0 => difuso
+# ~0, VU1 escura MAE 24,3) e dist2 virava dx*(dx+dy+dz). Forma
+# correta: mulx/muly/mulz por componente + addy/addz, nos 2 loops.
+assert "mulax.x\tACC, VF18, VF09x" not in VU1
+assert "mulax.x\tACC, VF27, VF27x" not in VU1
+assert VU1.count("mulx.x\tVF24, VF18, VF09x") == 2
+assert VU1.count("addy.x\tVF24, VF24, VF29y") == 2
+assert VU1.count("addz.x\tVF24, VF24, VF28z") == 2
+assert VU1.count("mulx.x\tVF29, VF27, VF27x") == 2
+assert VU1.count("addz.x\tVF27, VF29, VF29z") == 2
 
 print("VU1 stable profile: opaque VU1 + alpha CPU + shadows OFF + 60 Hz target")

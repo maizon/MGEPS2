@@ -1735,6 +1735,8 @@ static int skip_guard_begin(float cx, float cy, float cz, float r,
     if (lim > 0.0f && dx * dx + dy * dy + dz * dz < lim * lim &&
         sphere_fully_inside(cx, cy, cz, r))
         batch_skip_guard = 1;
+    else
+        batch_skip_guard = 0; /* esfera cortada: nunca herda skip */
     return prev;
 }
 static void skip_guard_end(int prev) { batch_skip_guard = prev; }
@@ -1817,7 +1819,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 break; /* early-out: nao transforma o resto */
             }
         }
-        have_clip = 0; /* pcz nao calculado: CPU recalcula (raro) */
+        have_clip = 1; /* vu0_clip3 ja calculou cx/cy/cz/cw */
         if (!ok) {
             /* Rejeicao barata com o clip ja calculado: triangulo
              * INTEIRO fora (atras, alem do far ou alem da guarda
@@ -1828,7 +1830,9 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
              * com certeza geometrica: lateral exige cw>0 nos 3. */
             if ((pcw[0] <= 0.0f && pcw[1] <= 0.0f && pcw[2] <= 0.0f) ||
                 (pcw[0] > 115.0f && pcw[1] > 115.0f &&
-                 pcw[2] > 115.0f))
+                 pcw[2] > 115.0f &&
+                 pcz[0] > pcw[0] && pcz[1] > pcw[1] &&
+                 pcz[2] > pcw[2]))
                 return;
             if (pcw[0] > 0.35f && pcw[1] > 0.35f && pcw[2] > 0.35f &&
                 ((pcx[0] < -1.15f * pcw[0] && pcx[1] < -1.15f * pcw[1] &&
@@ -5061,14 +5065,17 @@ static void vu1_flush(void)
     }
     packet2_reset(pkt, 0);
     packet2_chain_open_cnt(pkt, 0, 0, 0);
-    /* FLUSHA: espera VU1 E GIF (XGKICK) drenarem. FLUSH so
-     * esperava o VU1; estado PATH3 do proximo material podia
-     * alcancar geometria ainda no GIF (textura/blend errados,
-     * triangulo gigante no PS2 real; emulador mascara). */
-    packet2_vif_flusha(pkt, 0);
-    /* NOP de alinhamento do close_tag (assert packet2, prova
-     * PCSX2/ARMSX2 2026-12-30: sem ele aborta p/ o browser). */
-    packet2_vif_nop(pkt, 0);
+    /* Ordenacao PATH1 x PATH3: FLUSH espera microprograma e
+     * PATH1/PATH2; MSKPATH3(0) so depois disso libera o estado
+     * PATH3 do proximo material. FINISH PATH3 sozinho podia
+     * processar antes do XGKICK (GIF ocioso com VU1 computando)
+     * e o estado seguinte alcancava a cauda do material. */
+    /* Alinhamento TTE: tag avanca 8 B, cada VIF code 4 B;
+     * FLUSH+MSKPATH3 fecham o qword exato. NOP extra aqui
+     * desalinhava o close_tag (assert -> aborta p/ o browser,
+     * provado na captura equiv0484: saiu na fase VU1). */
+    packet2_vif_flush(pkt, 0);
+    packet2_vif_mskpath3(pkt, 0, 0);
     packet2_chain_close_tag(pkt);
     packet2_utils_vu_add_end_tag(pkt);
     SyncDCache(pkt->base, pkt->next); /* sem FlushCache total */
@@ -5243,13 +5250,25 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
          * antes de unpackar; EE continua empacotando em
          * paralelo (stall e no VIF, nao no EE). */
         packet2_chain_open_cnt(pkt, 0, 0, 0);
+        if (sent == 0) {
+            /* Mascara PATH3 antes do 1o lote do material: o
+             * estado deste material ja foi confirmado por
+             * FINISH; nenhum PATH3 novo pode passar na frente
+             * do XGKICK ate vu1_flush desmascarar apos FLUSH. */
+            packet2_vif_mskpath3(pkt, 1, 0);
+            /* sem NOP: MSKPATH3+FLUSHA fecham o qword TTE */
+        }
         /* 0206 RACE XGKICK: FLUSH so espera o programa VU1
          * terminar; o XGKICK continua lendo a saida (DMEM 512)
          * no GIF enquanto o proximo MSCAL ja escreve por cima
          * = triangulos pretos/mexendo no PS2 real. FLUSHA
          * espera VU1 E GIF drenarem antes do UNPACK/MSCAL. */
         packet2_vif_flusha(pkt, 0);
-        packet2_vif_nop(pkt, 0);
+        /* NOP so sem MSKPATH3: qword TTE = tag(8) + 2 codes.
+         * Com MSKPATH3+FLUSHA+NOP o close_tag desalinhava
+         * (assert -> browser, captura equiv0484). */
+        if (sent != 0)
+            packet2_vif_nop(pkt, 0);
         packet2_chain_close_tag(pkt);
         packet2_utils_vu_add_unpack_data(pkt, 0, vu_input, 22, 0);
         {
@@ -6137,13 +6156,13 @@ int main(void)
     prim_sprite.mapping = DRAW_DISABLE;
     prim_sprite.fogging = DRAW_DISABLE;
     prim_sprite.blending = DRAW_DISABLE;
-    prim_sprite_a = prim_sprite;
-    prim_sprite_a.blending = DRAW_ENABLE;
-    prim_sky_tri = prim_flat; /* Gouraud + blending, sem textura */
-    prim_sky_tri.blending = DRAW_ENABLE;
     prim_sprite.antialiasing = DRAW_DISABLE;
     prim_sprite.mapping_type = PRIM_MAP_ST;
     prim_sprite.colorfix = PRIM_UNFIXED;
+    prim_sprite_a = prim_sprite; /* depois de todos os campos */
+    prim_sprite_a.blending = DRAW_ENABLE;
+    prim_sky_tri = prim_flat; /* Gouraud + blending, sem textura */
+    prim_sky_tri.blending = DRAW_ENABLE;
 
     prim_color.r = 0x80;
     prim_color.g = 0x80;
@@ -6379,7 +6398,26 @@ int main(void)
             }
         }
         if (menu_open) dt = 0.0f; /* menu pausa o jogo */
+#if MGE_EQUIV_CAPTURE
+        /* Captura de equivalencia CPU x VU1 (so build EQUIV=1):
+         * cena congelada e VU alternando por frames -- CPU nos
+         * frames 0..119, VU1 em 120..239, CPU em 240..359...
+         * Sombras ligadas p/ exercitar alpha CPU; qualidade fixa
+         * p/ o governador nao mudar a cena entre fases. Marcador
+         * 16x16 no canto (vermelho=CPU, verde=VU1) identifica a
+         * fase no print; metricas recortam x>=16. */
+        dt = 0.0f;
+        elapsed = 2.0f;
+        menu_open = 0;
+        overlay_on = 0;
+        cfg_effects = 1;
+        cfg_shadows = 1;
+        cfg_fps_cap = 60;
+        quality_level = 0;
+        vu_enabled = ((frame_count / 120) % 2) != 0;
+#else
         elapsed += dt; if (elapsed > 3600.0f) elapsed -= 3600.0f;
+#endif
         if (vehicle_driving) {
             /* Passo fixo de 1/60 do nucleo, quantos couberem no
              * dt do frame (teto de 4 para nao espiralar). */
@@ -7364,6 +7402,29 @@ int main(void)
 
         /* Pacote B (GIF): profiler/radar por cima de tudo. */
         t0 = cpu_ticks();
+#if MGE_EQUIV_CAPTURE
+        if (1) {
+            sprite_batch sprites;
+            dma_wait_fast(); q = packet->data;
+            q = draw_framebuffer(q, 0, &frame[current]);
+            q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+            q = draw_disable_tests(q, 0, &zbuffer);
+            q = draw_prim_start(q, 0, &prim_sprite, &prim_color);
+            sprites.slots = (unsigned long long *)q;
+            sprites.count = 0;
+            sprites.limit = (int)(packet->data + PACKET_QWORDS - q) * 2 - 256;
+            sprite_rect(&sprites, 0, 0, 16, 16,
+                        vu_enabled ? 0 : 255, vu_enabled ? 255 : 0, 0);
+            q += (sprites.count + 1) / 2;
+            q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
+            q = draw_enable_tests(q, 0, &zbuffer);
+            q = draw_finish(q); dma_wait_fast();
+            dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
+                                    q - packet->data, 0, 0);
+            draw_wait_finish();
+        }
+        else
+#endif
         if (menu_open) {
             sprite_batch sprites; char line[64]; int i;
             static const char *cats[4] = {"JOGO","GRAFICOS","FPS","CONTROLES"};
@@ -7469,6 +7530,7 @@ int main(void)
             float radar_cx, radar_cy, radar_r;
             int i;
 
+            dma_wait_fast(); /* nao sobrescreve packet em DMA */
             q = packet->data;
             q = draw_framebuffer(q, 0, &frame[current]);
             q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);

@@ -65,11 +65,11 @@ mge_vu1_world_start:
 	NOP	iaddiu	VI02, VI02, 1
 	NOP	loi	1
 	addi.xyzw	VF31, VF00, I	ibgtz	VI03, mge_vu1_have
-	NOP	NOP
+	NOP	iaddiu	VI07, VI00, 2
 	NOP	b	mge_vu1_done
 	NOP	NOP
 mge_vu1_have:
-	NOP	iaddiu	VI07, VI00, 2
+	NOP	NOP
 	NOP	ibeq	VI04, VI07, mge_vu1_vert_alpha
 	NOP	NOP
 	NOP	ibgtz	VI04, mge_vu1_vert_model
@@ -85,18 +85,22 @@ mge_vu1_vert:
 	muli.x	VF25, VF18, I	mr32.xyzw	VF24, VF18
 	sub.xyz	VF27, VF17, VF07	loi	0.30
 	muli.y	VF25, VF18, I	mr32.xyzw	VF24, VF24
-	mulax.x	ACC, VF18, VF09x	loi	-0.52
-	madday.x	ACC, VF18, VF09y	mr32.xyzw	VF20, VF17
-	maddz.x	VF24, VF18, VF09z	mr32.xyzw	VF20, VF20
+	mulx.x	VF24, VF18, VF09x	loi	-0.52
+	muly.y	VF29, VF18, VF09y	mr32.xyzw	VF20, VF17
+	mulz.z	VF28, VF18, VF09z	mr32.xyzw	VF20, VF20
+	addy.x	VF24, VF24, VF29y	NOP
+	addz.x	VF24, VF24, VF28z	NOP ; dot=n.sol (broadcast ACC somava nx*(sx+sy+sz))
 	muli.z	VF25, VF18, I	mr32.xyzw	VF20, VF20
 	mulax.x	ACC, VF31, VF25x	iaddi	VI03, VI03, -1
 	abs.w	VF30, VF19	loi	0.38
 	addi.x	VF24, VF24, I	iaddiu	VI01, VI01, 3
 	maddz.x	VF25, VF31, VF25z	NOP
-	mulax.x	ACC, VF27, VF27x	NOP
-	madday.x	ACC, VF27, VF27y	loi	0.7246
+	mulx.x	VF29, VF27, VF27x	NOP
+	muly.y	VF28, VF27, VF27y	loi	0.7246
 	muli.x	VF24, VF24, I	NOP
-	maddz.x	VF27, VF27, VF27z	NOP
+	mulz.z	VF29, VF27, VF27z	NOP
+	addy.x	VF29, VF29, VF28y	NOP
+	addz.x	VF27, VF29, VF29z	NOP ; dist2=dx2+dy2+dz2 (idem dot)
 	mulax.x	ACC, VF31, VF25x	NOP
 	maddy.x	VF25, VF31, VF25y	NOP
 	max.x	VF24, VF24, VF00	loi	0.42
@@ -114,21 +118,21 @@ mge_vu1_vert:
 	maddw.xyz	VF23, VF12, VF00w	NOP
 	max.x	VF27, VF27, VF00	NOP
 	max.x	VF25, VF25, VF00	div	Q, VF00w, VF21w
-	mulax.xyz	ACC, VF14, VF24x	waitq
+	mulax.xyz	ACC, VF14, VF24x	NOP
 	maddw.xyz	VF23, VF23, VF00w	loi	1
 	minii.x	VF27, VF27, I	NOP
-	mulax.xyz	ACC, VF15, VF25x	NOP
+	mulax.xyz	ACC, VF15, VF25x	waitq
 	mulq.xyz	VF26, VF21, Q	NOP
 	maddw.xyz	VF23, VF23, VF00w	NOP
 	mul.x	VF28, VF27, VF27	NOP
 	sub.w	VF29, VF30, VF19	NOP
 	mul.xyz	VF26, VF26, VF05	NOP
-	NOP	lq	VF15, 21(VI00)
+	NOP	lq	VF17, 21(VI00) ; caps em VF17: VF15 e o fill, nao sobrescrever
 	mul.xyz	VF23, VF23, VF16	NOP
 	mulx.x	VF29, VF28, VF27x	loi	16384
 	muli.w	VF29, VF29, I	NOP
 	add.xyz	VF26, VF26, VF06	loi	3
-	mini.xyz	VF23, VF23, VF15	NOP
+	mini.xyz	VF23, VF23, VF17	NOP
 	mulw.xyz	VF23, VF23, VF30w	NOP
 	addw.w	VF23, VF00, VF16w	NOP
 	muli.x	VF28, VF28, I	NOP
@@ -139,11 +143,11 @@ mge_vu1_vert:
 ; o triangulo via ADC em vez de clamp deformar na tela.
 	NOP	loi	0.6
 	muli.x	VF17, VF21, I	NOP
-	NOP	loi	0.45
+	add.w	VF17, VF21, VF00	loi	0.45
 	muli.y	VF17, VF21, I	NOP
 	NOP	loi	0.9
 	muli.z	VF17, VF21, I	NOP
-	add.w	VF17, VF21, VF00	NOP
+	NOP	NOP
 	NOP	NOP
 	NOP	NOP
 	clipw.xyz	VF17, VF17	NOP
@@ -234,9 +238,11 @@ mge_vu1_vert_model:
 	maddaz.xyzw	ACC, VF24, VF17z	loi	-0.52
 	muli.z	VF25, VF18, I	mr32.xyzw	VF24, VF18
 	maddw.xyz	VF17, VF26, VF00w	mr32.xyzw	VF24, VF24
-	mulax.x	ACC, VF18, VF09x	loi	0.30
-	madday.x	ACC, VF18, VF09y	NOP
-	maddz.x	VF24, VF18, VF09z	NOP
+	mulx.x	VF24, VF18, VF09x	loi	0.30
+	muly.y	VF29, VF18, VF09y	NOP
+	mulz.z	VF28, VF18, VF09z	NOP
+	addy.x	VF24, VF24, VF29y	NOP
+	addz.x	VF24, VF24, VF28z	NOP ; dot=n.sol (idem mundo)
 	mulax.x	ACC, VF31, VF25x	mr32.xyzw	VF20, VF17
 	maddz.x	VF25, VF31, VF25z	mr32.xyzw	VF20, VF20
 	sub.xyz	VF27, VF17, VF07	mr32.xyzw	VF20, VF20
@@ -245,11 +251,13 @@ mge_vu1_vert_model:
 	mulax.x	ACC, VF31, VF25x	NOP
 	addi.x	VF24, VF24, I	NOP
 	maddy.x	VF25, VF31, VF25y	NOP
-	mulax.x	ACC, VF27, VF27x	loi	0.42
+	mulx.x	VF29, VF27, VF27x	loi	0.42
 	muli.y	VF25, VF18, I	NOP
-	madday.x	ACC, VF27, VF27y	loi	0.7246
+	muly.y	VF28, VF27, VF27y	loi	0.7246
 	muli.x	VF24, VF24, I	NOP
-	maddz.x	VF27, VF27, VF27z	loi	0.5
+	mulz.z	VF29, VF27, VF27z	loi	0.5
+	addy.x	VF29, VF29, VF28y	NOP
+	addz.x	VF27, VF29, VF29z	NOP ; dist2 (idem mundo)
 	addi.y	VF25, VF25, I	NOP
 	max.x	VF25, VF25, VF00	NOP
 	max.x	VF24, VF24, VF00	loi	225
@@ -268,17 +276,17 @@ mge_vu1_vert_model:
 	maddw.xyz	VF23, VF23, VF00w	NOP
 	mulax.xyz	ACC, VF15, VF25x	NOP
 	minii.x	VF27, VF27, I	div	Q, VF00w, VF21w
-	sub.w	VF29, VF30, VF19	waitq
-	maddw.xyz	VF23, VF23, VF00w	NOP
+	sub.w	VF29, VF30, VF19	NOP
+	maddw.xyz	VF23, VF23, VF00w	waitq
 	mulq.xyz	VF26, VF21, Q	NOP
 	mul.x	VF28, VF27, VF27	loi	16384
 	add.y	VF20, VF24, VF00	NOP
-	NOP	lq	VF15, 21(VI00)
+	NOP	lq	VF17, 21(VI00) ; caps em VF17: VF15 e o fill, nao sobrescrever
 	mul.xyz	VF23, VF23, VF16	NOP
 	mul.xyz	VF26, VF26, VF05	NOP
 	mulx.x	VF29, VF28, VF27x	NOP
 	muli.w	VF29, VF29, I	NOP
-	mini.xyz	VF23, VF23, VF15	NOP
+	mini.xyz	VF23, VF23, VF17	NOP
 	mulw.xyz	VF23, VF23, VF30w	loi	3
 	addw.w	VF23, VF00, VF16w	NOP
 	muli.x	VF28, VF28, I	NOP
@@ -292,11 +300,11 @@ mge_vu1_vert_model:
 ; o triangulo via ADC em vez de clamp deformar na tela.
 	NOP	loi	0.6
 	muli.x	VF17, VF21, I	NOP
-	NOP	loi	0.45
+	add.w	VF17, VF21, VF00	loi	0.45
 	muli.y	VF17, VF21, I	NOP
 	NOP	loi	0.9
 	muli.z	VF17, VF21, I	NOP
-	add.w	VF17, VF21, VF00	NOP
+	NOP	NOP
 	NOP	NOP
 	NOP	NOP
 	clipw.xyz	VF17, VF17	NOP
@@ -364,6 +372,8 @@ mge_vu1_vert_model:
 	NOP	sq	VF26, 2(VI02)
 	NOP	iaddiu	VI02, VI02, 3
 	NOP	ibgtz	VI03, mge_vu1_vert_model
+	NOP	NOP
+	NOP	b	mge_vu1_done
 	NOP	NOP
 ; --- loop alpha/sombra (flags.w=2): sistema de sombras VU1 ---
 ; EE emite so o disco (centro alpha, borda 0); VU1 transforma,
