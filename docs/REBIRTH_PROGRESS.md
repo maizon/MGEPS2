@@ -139,3 +139,9 @@
   0,06 no skip-guard. Lab 110s: 16 pares MAE 0-0,068,
   print VU lago limpo trusted_t24. Frente B vsm
   reescalonado 133->101 ciclos/vert pronto p/ proximo lote.
+- Lote1 microcodigo reescalonado 13:31: mundo 133->101,
+  modelo 142->113, alpha 89->55 ciclos/vetor (clip guarda
+  antecipado, fog/STQ/cor na espera fcand/ADC, loi morto
+  fora). Lab 110s serie lote1vsm: 16 pares CPUxVU MAE
+  0-0,068 (identicos a base; t24 bit-identico ao trusted),
+  prints VU verde lago/casa/floresta limpos conferidos.

@@ -25,8 +25,12 @@
 ; Saida em 512: GIFtag + STQ/RGBAQ/XYZ2 por vertice (max 163,
 ; limitado pela entrada: (512-22)/3).
 ;
-; Escalonamento dual-issue: cadeias clip/STQ/Gouraud/fog
-; intercaladas, FMAC (upper) pareado com LSU/int/loi (lower).
+; Escalonamento dual-issue (lote1 fase2, 2026-12-31):
+; clip de guarda antecipado p/ logo apos o clamp de caps e
+; trabalho independente (fog/STQ/cor) intercalado na espera
+; do fcand/ADC. Ciclos/vetor (sem branch/delay): mundo
+; 133->101, modelo 142->113, alpha 89->55. Mesmas ops e
+; aritmetica; fcand a +6 do clipw, loi morto removido.
 ; Latencias assumidas: FMAC e load = 4 ciclos ate o uso
 ; dependente, mr32->upper = 3, loi->I = 1, ACC = 1 (cadeia
 ; mula/madd), inteiro = 2, div+waitq antes do 1o uso de Q.
@@ -131,90 +135,50 @@ mge_vu1_vert:
 	mul.xyz	VF23, VF23, VF16	NOP
 	mulx.x	VF29, VF28, VF27x	loi	16384
 	muli.w	VF29, VF29, I	NOP
-	add.xyz	VF26, VF26, VF06	loi	3
-	mini.xyz	VF23, VF23, VF17	NOP
-	mulw.xyz	VF23, VF23, VF30w	NOP
-	mulw.w	VF23, VF16, VF00w	NOP
-	muli.x	VF28, VF28, I	NOP
-; ADC kill de guarda (triangulo gigante): clip escalado
-; x*0,6/y*0,45/z*0,9 => guarda 1,67x/2,22y/1,11z; fcand 0x3FFFF (destino fixo VI01: ponteiro salvo em VI06)
-; = atual + anterior + 3o vertice do triangulo
-; termina aqui). Vertice atras do near/fora da guarda mata
-; o triangulo via ADC em vez de clamp deformar na tela.
-	NOP	loi	0.6
+	add.xyz	VF26, VF26, VF06	NOP
+	mini.xyz	VF23, VF23, VF17	loi	0.6
 	muli.x	VF17, VF21, I	NOP
 	mulw.w	VF17, VF21, VF00w	loi	0.45
 	muli.y	VF17, VF21, I	NOP
 	NOP	loi	0.9
 	muli.z	VF17, VF21, I	NOP
+	mulw.xyz	VF23, VF23, VF30w	loi	3
+	mulw.w	VF23, VF16, VF00w	NOP
+	muli.x	VF28, VF28, I	NOP
+	clipw.xyz	VF17, VF17	iadd	VI06, VI01, VI00
+	mul.xyz	VF23, VF19, VF23	loi	-2
+	muli.x	VF29, VF29, I	NOP
+	max.xyz	VF26, VF26, VF10	NOP
+	add.y	VF20, VF24, VF00	NOP
 	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	clipw.xyz	VF17, VF17	NOP
-	NOP	NOP
-	NOP	iadd	VI06, VI01, VI00
-	NOP	NOP
-; margem latencia flag clip (leitura sem interlock): fcand
-; a +6 do clipw; a +4 pode ler flag do vertice anterior no
-; PS2 real e o ADC kill atrasa 1 vertice = triangulo gigante.
-	NOP	NOP
-	NOP	NOP
-	NOP	fcand	VI01, 0x3FFFF
-	NOP	NOP
-	NOP	iadd	VI05, VI01, VI00
-	NOP	iadd	VI01, VI06, VI00
-	NOP	mfir.w	VF17, VI05
-	NOP	NOP
-	NOP	NOP
-	itof0.w	VF17, VF17	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	loi	1
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	loi	32768
+	add.x	VF27, VF28, VF29	fcand	VI01, 0x3FFFF
+	sub.xyz	VF28, VF08, VF23	NOP
+	mini.xyz	VF26, VF26, VF11	NOP
+	mulq.xy	VF22, VF20, Q	iadd	VI05, VI01, VI00
+	addq.z	VF22, VF00, Q	iadd	VI01, VI06, VI00
+	mulax.xyz	ACC, VF28, VF27x	mfir.w	VF17, VI05
+	maddw.xyz	VF23, VF23, VF00w	NOP
+	ftoi0.z	VF26, VF26	NOP
+	itof0.w	VF17, VF17	loi	32768
+	ftoi4.xy	VF26, VF26	sq	VF22, 0(VI02)
 	NOP	NOP
 	NOP	NOP
 	muli.w	VF17, VF17, I	NOP
-	NOP	NOP
-	NOP	NOP
+	NOP	loi	255
+	max.xyz	VF23, VF23, VF00	NOP
 	NOP	NOP
 	max.w	VF29, VF29, VF17	NOP
 	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	add.w	VF26, VF29, VF00	loi	-2
-	muli.x	VF29, VF29, I	NOP
-	mul.xyz	VF23, VF19, VF23	NOP
-	max.xyz	VF26, VF26, VF10	NOP
-	add.y	VF20, VF24, VF00	NOP
-	add.x	VF27, VF28, VF29	NOP
-	sub.xyz	VF28, VF08, VF23	NOP
-	mini.xyz	VF26, VF26, VF11	NOP
-	mulq.xy	VF22, VF20, Q	NOP
-	addq.z	VF22, VF00, Q	NOP
-	mulax.xyz	ACC, VF28, VF27x	NOP
-	maddw.xyz	VF23, VF23, VF00w	NOP
-	ftoi0.z	VF26, VF26	NOP
-	ftoi4.xy	VF26, VF26	sq	VF22, 0(VI02)
-	ftoi0.w	VF26, VF26	NOP
-	max.xyz	VF23, VF23, VF00	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	loi	255
 	minii.xyz	VF23, VF23, I	NOP
 	NOP	NOP
-	NOP	NOP
+	add.w	VF26, VF29, VF00	NOP
 	NOP	NOP
 	ftoi0.xyzw	VF23, VF23	NOP
 	NOP	NOP
-	NOP	NOP
+	ftoi0.w	VF26, VF26	NOP
 	NOP	NOP
 	NOP	sq	VF23, 1(VI02)
+	NOP	NOP
 	NOP	sq	VF26, 2(VI02)
 	NOP	iaddiu	VI02, VI02, 3
 	NOP	ibgtz	VI03, mge_vu1_vert
@@ -286,89 +250,52 @@ mge_vu1_vert_model:
 	mul.xyz	VF26, VF26, VF05	NOP
 	mulx.x	VF29, VF28, VF27x	NOP
 	muli.w	VF29, VF29, I	NOP
-	mini.xyz	VF23, VF23, VF17	NOP
+	mini.xyz	VF23, VF23, VF17	loi	0.6
+	muli.x	VF17, VF21, I	NOP
+	mulw.w	VF17, VF21, VF00w	loi	0.45
+	muli.y	VF17, VF21, I	NOP
+	NOP	loi	0.9
+	muli.z	VF17, VF21, I	NOP
 	mulw.xyz	VF23, VF23, VF30w	loi	3
 	mulw.w	VF23, VF16, VF00w	NOP
 	muli.x	VF28, VF28, I	NOP
 	add.xyz	VF26, VF26, VF06	loi	-2
 	muli.x	VF29, VF29, I	NOP
 	mul.xyz	VF23, VF19, VF23	NOP
-; ADC kill de guarda (triangulo gigante): clip escalado
-; x*0,6/y*0,45/z*0,9 => guarda 1,67x/2,22y/1,11z; fcand 0x3FFFF (destino fixo VI01: ponteiro salvo em VI06)
-; = atual + anterior + 3o vertice do triangulo
-; termina aqui). Vertice atras do near/fora da guarda mata
-; o triangulo via ADC em vez de clamp deformar na tela.
-	NOP	loi	0.6
-	muli.x	VF17, VF21, I	NOP
-	mulw.w	VF17, VF21, VF00w	loi	0.45
-	muli.y	VF17, VF21, I	NOP
-	NOP	loi	0.9
-	muli.z	VF17, VF21, I	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	clipw.xyz	VF17, VF17	NOP
-	NOP	NOP
-	NOP	iadd	VI06, VI01, VI00
-	NOP	NOP
-; margem latencia flag clip (leitura sem interlock): fcand
-; a +6 do clipw; a +4 pode ler flag do vertice anterior no
-; PS2 real e o ADC kill atrasa 1 vertice = triangulo gigante.
-	NOP	NOP
-	NOP	NOP
-	NOP	fcand	VI01, 0x3FFFF
-	NOP	NOP
-	NOP	iadd	VI05, VI01, VI00
-	NOP	iadd	VI01, VI06, VI00
-	NOP	mfir.w	VF17, VI05
-	NOP	NOP
-	NOP	NOP
-	itof0.w	VF17, VF17	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	loi	1
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	loi	32768
-	NOP	NOP
-	NOP	NOP
-	muli.w	VF17, VF17, I	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	max.w	VF29, VF29, VF17	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	add.w	VF26, VF29, VF00	NOP
+	clipw.xyz	VF17, VF17	iadd	VI06, VI01, VI00
 	max.xyz	VF26, VF26, VF10	NOP
 	add.x	VF27, VF28, VF29	NOP
 	sub.xyz	VF28, VF08, VF23	NOP
 	mulq.xy	VF22, VF20, Q	NOP
 	mini.xyz	VF26, VF26, VF11	NOP
-	addq.z	VF22, VF00, Q	NOP
+	addq.z	VF22, VF00, Q	fcand	VI01, 0x3FFFF
 	mulax.xyz	ACC, VF28, VF27x	NOP
 	maddw.xyz	VF23, VF23, VF00w	NOP
-	sub.w	VF22, VF00, VF00	NOP
-	ftoi4.xy	VF26, VF26	NOP
-	ftoi0.z	VF26, VF26	NOP
+	sub.w	VF22, VF00, VF00	iadd	VI05, VI01, VI00
+	ftoi4.xy	VF26, VF26	iadd	VI01, VI06, VI00
+	ftoi0.z	VF26, VF26	mfir.w	VF17, VI05
 	max.xyz	VF23, VF23, VF00	NOP
-	ftoi0.w	VF26, VF26	sq	VF22, 0(VI02)
+	NOP	sq	VF22, 0(VI02)
+	itof0.w	VF17, VF17	loi	255
 	NOP	NOP
-	NOP	loi	255
 	minii.xyz	VF23, VF23, I	NOP
-	NOP	NOP
-	NOP	NOP
+	NOP	loi	32768
+	muli.w	VF17, VF17, I	NOP
 	NOP	NOP
 	ftoi0.xyzw	VF23, VF23	NOP
 	NOP	NOP
-	NOP	NOP
+	max.w	VF29, VF29, VF17	NOP
 	NOP	NOP
 	NOP	sq	VF23, 1(VI02)
+	NOP	NOP
+	add.w	VF26, VF29, VF00	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
+	ftoi0.w	VF26, VF26	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
 	NOP	sq	VF26, 2(VI02)
 	NOP	iaddiu	VI02, VI02, 3
 	NOP	ibgtz	VI03, mge_vu1_vert_model
@@ -385,87 +312,53 @@ mge_vu1_vert_alpha:
 	NOP	lq	VF19, 2(VI01)
 	NOP	iaddiu	VI01, VI01, 3
 	NOP	iaddi	VI03, VI03, -1
-	NOP	NOP
-	NOP	NOP
+	add.xyz	VF23, VF19, VF00	loi	128
+	muli.w	VF23, VF19, I	NOP
 	mulax.xyzw	ACC, VF01, VF17x	NOP
 	madday.xyzw	ACC, VF02, VF17y	NOP
 	maddaz.xyzw	ACC, VF03, VF17z	NOP
 	maddw.xyzw	VF21, VF04, VF00w	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	div	Q, VF00w, VF21w
-	NOP	loi	0.6
-	muli.x	VF20, VF21, I	NOP
+	max.xyz	VF23, VF23, VF00	NOP
+	minii.w	VF23, VF23, I	NOP
+	sub.xy	VF22, VF00, VF00	loi	0.6
+	muli.x	VF20, VF21, I	div	Q, VF00w, VF21w
 	NOP	loi	0.45
 	muli.y	VF20, VF21, I	NOP
 	NOP	loi	0.9
 	muli.z	VF20, VF21, I	NOP
 	mulw.w	VF20, VF21, VF00w	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	clipw.xyz	VF20, VF20	NOP
-	NOP	NOP
-	NOP	iadd	VI06, VI01, VI00
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	fcand	VI01, 0x3FFFF
-	NOP	NOP
-	NOP	iadd	VI05, VI01, VI00
-	NOP	iadd	VI01, VI06, VI00
-	NOP	mfir.w	VF28, VI05
+	ftoi0.xyzw	VF23, VF23	NOP
 	NOP	waitq
-	NOP	NOP
-	NOP	NOP
-	mulq.xyz	VF26, VF21, Q	NOP
-	NOP	NOP
-	NOP	NOP
+	mulq.xyz	VF26, VF21, Q	iadd	VI06, VI01, VI00
+	clipw.xyz	VF20, VF20	NOP
+	NOP	sq	VF23, 1(VI02)
 	NOP	NOP
 	mul.xyz	VF26, VF26, VF05	NOP
 	NOP	NOP
 	NOP	NOP
-	NOP	NOP
+	NOP	fcand	VI01, 0x3FFFF
 	add.xyz	VF26, VF26, VF06	NOP
-	itof0.w	VF28, VF28	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	loi	32768
-	muli.w	VF28, VF28, I	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	add.w	VF26, VF28, VF00	NOP
-	add.xyz	VF23, VF19, VF00	NOP
-	NOP	loi	128
-	muli.w	VF23, VF19, I	NOP
-	NOP	NOP
-	NOP	NOP
-	NOP	NOP
-	minii.w	VF23, VF23, I	NOP
-	max.xyz	VF23, VF23, VF00	NOP
-	sub.xy	VF22, VF00, VF00	NOP
-	addq.z	VF22, VF00, Q	NOP
-	sub.w	VF22, VF00, VF00	NOP
+	addq.z	VF22, VF00, Q	iadd	VI05, VI01, VI00
+	sub.w	VF22, VF00, VF00	iadd	VI01, VI06, VI00
+	NOP	mfir.w	VF28, VI05
 	max.xyz	VF26, VF26, VF10	NOP
 	NOP	NOP
-	NOP	NOP
-	NOP	NOP
+	itof0.w	VF28, VF28	loi	32768
+	NOP	sq	VF22, 0(VI02)
 	mini.xyz	VF26, VF26, VF11	NOP
 	NOP	NOP
-	NOP	NOP
+	muli.w	VF28, VF28, I	NOP
 	NOP	NOP
 	ftoi4.xy	VF26, VF26	NOP
 	ftoi0.z	VF26, VF26	NOP
+	add.w	VF26, VF28, VF00	NOP
+	NOP	NOP
+	NOP	NOP
+	NOP	NOP
 	ftoi0.w	VF26, VF26	NOP
-	ftoi0.xyzw	VF23, VF23	NOP
 	NOP	NOP
 	NOP	NOP
 	NOP	NOP
-	NOP	sq	VF22, 0(VI02)
-	NOP	sq	VF23, 1(VI02)
 	NOP	sq	VF26, 2(VI02)
 	NOP	iaddiu	VI02, VI02, 3
 	NOP	ibgtz	VI03, mge_vu1_vert_alpha
