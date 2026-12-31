@@ -293,11 +293,40 @@ def main():
             static.extend(decimate(tris, targets.get(base, 800)))
             print(base, len(tris), '->', 'static total', len(static))
 
+    def decimate_by_color(tris, target, min_per_color):
+        """Decima por material com cota minima por cor.
+
+        O clustering global apagava o tronco fino no LOD1
+        (tree 74 tris so de copa, pine 46 sem tronco): arvore
+        de fundo virava lasca verde flutuante, pior com VU
+        porque o fundo e emitido por ultimo. Cada cor mantem
+        pelo menos min_per_color tris (ou o total dela)."""
+        by_color = defaultdict(list)
+        for tri, col in tris:
+            by_color[col].append((tri, col))
+        # Copa (verde dominante) pesa 3x: o tronco tem mais
+        # tris na origem, mas quem le na tela e a copa; sem
+        # peso o LOD vira tronco detalhado com copa lascada.
+        def weight(col, group):
+            w = 3.0 if col[1] > col[0] and col[1] > col[2] else 1.0
+            return w * math.sqrt(len(group))
+        total_w = sum(weight(c, g) for c, g in by_color.items())
+        out = []
+        for col, group in sorted(by_color.items()):
+            quota = max(min_per_color,
+                        round(target * weight(col, group) / total_w))
+            out.extend(decimate(group, min(quota, len(group))))
+        return out
+
     lod = {}
-    for base, (t0, t1) in {'tree': (300, 72),
-                           'pine': (140, 46)}.items():
-        lod[(base, 0)] = decimate(local[base], t0)
-        lod[(base, 1)] = decimate(local[base], t1)
+    for base, (t0, t1) in {'tree': (300, 96),
+                           'pine': (140, 64)}.items():
+        # tree LOD0 global ja le bem (per-color quebrava o
+        # tronco em render offline); pinheiro LOD0 per-color
+        # recupera o tronco (6 tris soltos no global).
+        lod[(base, 0)] = (decimate(local[base], t0) if base == 'tree'
+                          else decimate_by_color(local[base], t0, 36))
+        lod[(base, 1)] = decimate_by_color(local[base], t1, 24)
         print(base, 'orig', len(local[base]), 'lod0',
               len(lod[(base, 0)]), 'lod1', len(lod[(base, 1)]))
     print('instances', len(instances), 'static tris', len(static))

@@ -1647,7 +1647,7 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
     float dy = v->pos.y - cam_pos.y;
     float dz = v->pos.z - cam_pos.z;
     float dist_sq = dx * dx + dy * dy + dz * dz;
-    float ft = (dist_sq - 4900.0f) / 16125.0f; /* graphics_5 fog 70-145m */
+    float ft = (dist_sq - 225.0f) / 4675.0f; /* fog 15-70m: escala da floresta (94m), fundo dissolve */
     float fog = ft <= 0.0f ? 0.0f : ft >= 1.0f ? 1.0f :
                 ft * ft * (3.0f - 2.0f * ft);
     /* STQ com correcao de perspectiva: q = 1/w do clip, s = u*q.
@@ -5095,11 +5095,11 @@ static void vu1_init_consts(int stage)
     q[5].f[1] = 2048.0f;
     q[5].f[2] = 8388608.0f;
     q[5].u[3] = 32768u; /* bit ADC do XYZ2 */
-    q[6].f[3] = 4900.0f;
+    q[6].f[3] = 225.0f;
     q[7].f[0] = FOG_R;
     q[7].f[1] = FOG_G;
     q[7].f[2] = FOG_B;
-    q[7].f[3] = 1.0f / 16125.0f;
+    q[7].f[3] = 1.0f / 4675.0f;
     q[8].f[0] = 0.65f; q[8].f[1] = 0.60f;
     q[8].f[2] = 0.47f; q[8].f[3] = 0.38f;
     q[9].f[0] = 1536.0f; q[9].f[1] = 1536.0f;
@@ -6863,13 +6863,18 @@ int main(void)
         /* sem backdrop: horizonte e o proprio mapa (montanhas
          * da floresta + fog), nada do terreno antigo. */
         if (cfg_real_map) {
-            /* Jogador ANTES da floresta: se coletor VU1/slots
-             * lotarem em vista densa, o descarte e do fundo
-             * (perto->longe), nunca do boneco. Z-buffer resolve
-             * a oclusao; ordem aqui so decide prioridade. */
-            emit_player(&b_flat, &vp, cam_pos, elapsed);
+            /* Floresta ANTES do jogador, com o strip dele
+             * reservado no coletor: jogador primeiro marcava
+             * strip_start no b_flat e force_cpu_local jogava a
+             * floresta INTEIRA p/ CPU mesmo com VU ligado
+             * (auditoria arvores-vu: VU nao acelerava o mapa,
+             * so o boneco). Reserva = prioridade do boneco
+             * sem bloquear a lista VU da floresta. */
+            b_flat.vu_limit = 57344 - 2976; /* ROGUE_STRIP_VERTS */
             emit_real_map(&b_ground, &b_road, &b_build, &b_flat,
                           &b_alpha, &vp, cam_pos, elapsed);
+            b_flat.vu_limit = 57344;
+            emit_player(&b_flat, &vp, cam_pos, elapsed);
             if (cfg_shadows && !vehicle_driving)
                 emit_contact_shadow_ex(&b_alpha, &vp, cam_pos,
                     player.position.x - 0.28f, 0.035f, player.position.z - 0.20f,

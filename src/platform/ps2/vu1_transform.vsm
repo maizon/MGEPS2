@@ -101,7 +101,7 @@ mge_vu1_vert:
 	maddy.x	VF25, VF31, VF25y	NOP
 	max.x	VF24, VF24, VF00	loi	0.42
 	muli.y	VF25, VF18, I	NOP
-	mulax.xyzw	ACC, VF01, VF17x	loi	4900
+	mulax.xyzw	ACC, VF01, VF17x	loi	225
 	subi.x	VF27, VF27, I	NOP
 	madday.xyzw	ACC, VF02, VF17y	loi	1
 	minii.x	VF24, VF24, I	NOP
@@ -252,7 +252,7 @@ mge_vu1_vert_model:
 	maddz.x	VF27, VF27, VF27z	loi	0.5
 	addi.y	VF25, VF25, I	NOP
 	max.x	VF25, VF25, VF00	NOP
-	max.x	VF24, VF24, VF00	loi	4900
+	max.x	VF24, VF24, VF00	loi	225
 	subi.x	VF27, VF27, I	NOP
 	mulay.xyz	ACC, VF13, VF25y	NOP
 	maddw.xyz	VF23, VF12, VF00w	loi	1

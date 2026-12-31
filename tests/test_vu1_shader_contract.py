@@ -8,11 +8,12 @@ MAIN = (ROOT / "src/platform/ps2/main.c").read_text(encoding="utf-8")
 VU1 = (ROOT / "src/platform/ps2/vu1_transform.vsm").read_text(encoding="utf-8")
 
 # O renderer CPU e o VU1 precisam usar o mesmo intervalo atmosferico:
-# fog inicia em 70 m (70^2) e termina em 145 m (145^2 - 70^2).
-assert re.search(r"dist_sq\s*-\s*4900\.0f\)\s*/\s*16125\.0f", MAIN)
-assert "q[6].f[3] = 4900.0f;" in MAIN
-assert "q[7].f[3] = 1.0f / 16125.0f;" in MAIN
-assert VU1.count("loi\t4900") == 2
+# fog inicia em 15 m (15^2) e termina em 70 m (70^2 - 15^2):
+# escala do mapa Low Poly Forest (94 m), fundo dissolve no horizonte.
+assert re.search(r"dist_sq\s*-\s*225\.0f\)\s*/\s*4675\.0f", MAIN)
+assert "q[6].f[3] = 225.0f;" in MAIN
+assert "q[7].f[3] = 1.0f / 4675.0f;" in MAIN
+assert VU1.count("loi\t225") == 2
 assert "loi\t2025" not in VU1
 
 # Opaque VU1 vertices must write alpha=128 (MSB set), as CPU does.
@@ -61,6 +62,6 @@ assert "if (!pre_shaded)" in MAIN
 assert "dep[k], invw[k], 1);" in MAIN
 
 # Os dois caminhos opacos (estatico e modelo) usam o mesmo fog.
-assert VU1.count("loi\t4900") == 2
+assert VU1.count("loi\t225") == 2
 
-print("VU1 shader contract: fog CPU/VU1 alinhado (70m-145m)")
+print("VU1 shader contract: fog CPU/VU1 alinhado (15m-70m)")

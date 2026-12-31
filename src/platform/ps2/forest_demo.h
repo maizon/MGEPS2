@@ -150,8 +150,8 @@ static void forest_emit_static(batch_t *b, const mge_mat4 *vp,
     }
 }
 
-static void forest_emit_instances(batch_t *b, const mge_mat4 *vp,
-                                  mge_vec3 cam)
+static void forest_emit_instances(batch_t *b, batch_t *b_alpha,
+                                  const mge_mat4 *vp, mge_vec3 cam)
 {
     int i, t, k, pass;
     for (pass = 0; pass < 2; pass++)
@@ -211,7 +211,11 @@ static void forest_emit_instances(batch_t *b, const mge_mat4 *vp,
                 tris = FOREST_PINE_LOD1_TRIS;
             }
         }
-        sg = skip_guard_begin(x, y + 3.0f, z, 3.9f, cam);
+        /* Esfera precisa CONTER a arvore (canto do LOD0 a
+         * 4,53 m do centro): raio 3,9 deixava tri de borda ir
+         * cru ao VU1 e o ADC matar o tri inteiro. */
+        sg = skip_guard_begin(x, y + 3.0f, z,
+                              type == 0 ? 4.6f : 3.9f, cam);
         for (t = 0; t < tris; t++) {
             emit_vertex tri[3];
             float nx = nor[t][0] * (1.0f / 127.0f);
@@ -219,6 +223,17 @@ static void forest_emit_instances(batch_t *b, const mge_mat4 *vp,
             float nz = nor[t][2] * (1.0f / 127.0f);
             float wnx = nx * cs + nz * sn;
             float wnz = -nx * sn + nz * cs;
+            /* Backface ANTES de montar os 3 evn: ~40% dos tris
+             * de instancia nao pagam mais a montagem no EE. */
+            {
+                const short *p0 = pos[t * 3];
+                float lx = p0[0] * 0.001f * scale;
+                float lz = p0[2] * 0.001f * scale;
+                if (wnx * (cam.x - (x + lx * cs + lz * sn)) +
+                    ny * (cam.y - (y + p0[1] * 0.001f * scale)) +
+                    wnz * (cam.z - (z - lx * sn + lz * cs)) <= 0.0f)
+                    continue;
+            }
             for (k = 0; k < 3; k++) {
                 const short *p = pos[t * 3 + k];
                 float lx = p[0] * 0.001f * scale;
@@ -229,15 +244,22 @@ static void forest_emit_instances(batch_t *b, const mge_mat4 *vp,
                              col[t][0], col[t][1], col[t][2],
                              wnx, ny, wnz, 1.0f);
             }
-            /* Backface (winding==normal conferido nos 4 LODs):
-             * copa/tronco de costas nao paga guarda/VU1/GS. */
-            if (wnx * (cam.x - tri[0].pos.x) +
-                ny * (cam.y - tri[0].pos.y) +
-                wnz * (cam.z - tri[0].pos.z) <= 0.0f)
-                continue;
             batch_triangle(b, vp, cam, tri);
         }
         skip_guard_end(sg);
+        /* Sombra de contato da arvore (ancora no chao; sem ela
+         * a floresta flutua). So perto (<24 m, fade 20-30):
+         * nucleo DATE + penumbra no VU1 alpha, receptor segue
+         * o relevo. Alpha teto baixo: copa vizinha nao empilha
+         * ate preto. */
+        if (b_alpha && d2 < 24.0f * 24.0f) {
+            float r = type == 0 ? 1.9f : 0.30f * scale;
+            emit_contact_shadow_ex(
+                b_alpha, vp, cam, x, 0.04f, z,
+                mge_vec3_make(1.0f, 0, 0), mge_vec3_make(0, 0, 1.0f),
+                r, r, 64, type == 0 ? 3.0f : 0.45f * scale,
+                20.0f, 30.0f, rm_shadow_receiver_y, NULL);
+        }
     }
 }
 
@@ -251,8 +273,21 @@ static void emit_real_map(batch_t *b_ground, batch_t *b_road,
     (void)b_ground;
     (void)b_road;
     (void)b_build;
-    (void)b_alpha;
     (void)elapsed;
     forest_emit_static(b_flat, vp, cam);
-    forest_emit_instances(b_flat, vp, cam);
+    forest_emit_instances(b_flat, b_alpha, vp, cam);
+    /* Sombra da casa e do poco: elipses fixas ancorando os
+     * volumes grandes (antes flutuavam sem sombra nenhuma). */
+    if (b_alpha) {
+        emit_contact_shadow_ex(
+            b_alpha, vp, cam, -2.1f, 0.04f, -23.3f,
+            mge_vec3_make(1.0f, 0, 0), mge_vec3_make(0, 0, 1.0f),
+            5.2f, 5.2f, 56, 4.0f, 34.0f, 52.0f,
+            rm_shadow_receiver_y, NULL);
+        emit_contact_shadow_ex(
+            b_alpha, vp, cam, -10.8f, 0.04f, -15.0f,
+            mge_vec3_make(1.0f, 0, 0), mge_vec3_make(0, 0, 1.0f),
+            2.4f, 1.9f, 64, 1.6f, 26.0f, 40.0f,
+            rm_shadow_receiver_y, NULL);
+    }
 }
