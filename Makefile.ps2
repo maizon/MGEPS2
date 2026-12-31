@@ -14,17 +14,8 @@ EQUIV ?= 0
 ifneq ($(EQUIV),0)
 EE_CFLAGS += -DMGE_EQUIV_CAPTURE=$(EQUIV)
 endif
-# REBIRTH: nucleo grafico novo (2026-12-31). REBIRTH=0 volta ao
-# legacy 0488 exato (referencia/fallback). Ao trocar, apague
-# build/ps2_main.o (make nao rastreia a flag).
-NOSHADOW ?= 0
-ifeq ($(NOSHADOW),1)
-EE_CFLAGS += -DMGE_LAB_NOSHADOW=1
-endif
-REBIRTH ?= 1
-ifeq ($(REBIRTH),1)
-EE_CFLAGS += -DMGE_REBIRTH=1
-endif
+# REBIRTH e o unico sistema grafico (ordem Maicon 2026-12-31
+# 12:28: antiga deletada; historico recuperavel no Git).
 # Nome que o OPL lista: GAMEID.TITULO.iso, max 32 caracteres.
 OPL_ISO = build/MGES_001.00.MGEPS2.iso
 
@@ -60,11 +51,7 @@ build/ee_%.o: src/%.c $(wildcard include/mgeps2/*.h)
 # O main.c faz upload via VIF1 (packet2_vif_add_micro_program) no
 # boot e desenha o cubo pelo VU1, com fallback CPU. Execucao so
 # conta como prova rodando no PCSX2/PS2 real.
-ifeq ($(REBIRTH),1)
 build/vu1_transform.o: src/platform/ps2/rebirth_vu1.vsm
-else
-build/vu1_transform.o: src/platform/ps2/vu1_transform.vsm
-endif
 	mkdir -p build
 	$(PS2DEV)/dvp/bin/dvp-as $< -o $@
 

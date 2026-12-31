@@ -5,7 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = (ROOT / "src/platform/ps2/main.c").read_text(encoding="utf-8")
-VU1 = (ROOT / "src/platform/ps2/vu1_transform.vsm").read_text(encoding="utf-8")
+VU1 = (ROOT / "src/platform/ps2/rebirth_vu1.vsm").read_text(encoding="utf-8")
 
 # O renderer CPU e o VU1 precisam usar o mesmo intervalo atmosferico:
 # fog inicia em 15 m (15^2) e termina em 70 m (70^2 - 15^2):
@@ -18,7 +18,7 @@ assert "loi\t2025" not in VU1
 
 # Opaque VU1 vertices must write alpha=128 (MSB set), as CPU does.
 # VF15.w is the fill-light coefficient (1.0); alpha lives in VF16.w.
-assert VU1.count("addw.w\tVF23, VF00, VF16w") == 2
+assert VU1.count("mulw.w\tVF23, VF16, VF00w") == 2
 assert "addw.w\tVF23, VF00, VF15w" not in VU1
 
 # VU1 must clamp tinted light coefficients to the same RGB limits

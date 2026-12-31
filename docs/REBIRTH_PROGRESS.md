@@ -92,3 +92,9 @@
   Resíduo: aguardando ele dizer o que restou (um por vez).
   Proximo: equilibrar EE 50-60% x VU 10% (medido por ele),
   so depois efeitos um por um provados.
+- REBIRTH unico sistema grafico (Maicon 12:28: antiga pode
+  deletar): toggles MGE_REBIRTH removidos, vu1_transform.vsm
+  legacy p/ lixeira recuperavel (expira 2027-01-30),
+  historico no Git (b11c23a/0488 recuperaveis). Env VU +
+  NOP latencia STQ testado e refutado (MAE labcar segue
+  2,8-4,3): env continua CPU.

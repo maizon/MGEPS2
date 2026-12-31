@@ -8,7 +8,7 @@
  *     fog, LOD por distancia e streaming simulado (chunks entram
  *     pela fila do nucleo conforme a camera anda).
  *   - Cubo texturizado girando desenhado pelo VU1: microprograma
- *     proprio (vu1_transform.vsm) enviado ao VU1 no boot via VIF1;
+ *     proprio REBIRTH (rebirth_vu1.vsm) enviado ao VU1 no boot via VIF1;
  *     a cada frame o EE manda matriz MVP + vertices e o VU1
  *     transforma, divide, mapeia e dispara o GIF (XGKICK).
  *     Fallback CPU automatico se o upload falhar, se algum vertice
@@ -302,15 +302,11 @@ static float player_move_x = 0.0f, player_move_z = 0.0f;
 static int player_run = 0, player_jump = 0;
 /* Menu Start + configuracoes */
 static int menu_open = 0, menu_cat = 0, menu_item = 0;
-#ifdef MGE_REBIRTH
 /* REBIRTH compatibilidade primeiro (Maicon 2026-12-31 12:08):
  * sombras e efeitos nao essenciais DESLIGADOS, foco total em
  * equivalencia CPUxVU1 no mundo aberto. Beleza/suavidade/
  * desempenho depois, efeitos voltam um por um provados. */
 static int cfg_effects = 0;
-#else
-static int cfg_effects = 1;      /* glow/fumaca/luzes pontuais */
-#endif
 static int cfg_fps_cap = 60;     /* alvo padrao: 60 Hz (um vsync por frame) */
 static int cfg_shadows = 0;      /* desativadas por padrao: estabilidade/EE budget */
 static char menu_msg[40] = "";
@@ -2371,9 +2367,7 @@ static void emit_glow(batch_t *batch, const mge_mat4 *vp,
         {-1,0},{-0.71f,-0.71f},{0,-1},{0.71f,-0.71f}
     };
     int i;
-#ifdef MGE_REBIRTH
     if (!cfg_effects) return; /* compat: glow desligado */
-#endif
     if (len > 38.0f) {
         return;
     }
@@ -3470,9 +3464,7 @@ static void emit_vehicle(batch_t *batch, batch_t *batch_env,
         }
     }
     /* Piscina de luz do farol no asfalto a frente. */
-#ifdef MGE_REBIRTH
     if (cfg_effects)
-#endif
     {
         mge_vec3 c[4];
         emit_vertex tri[3];
@@ -5094,7 +5086,6 @@ static void vu1_flush(void)
     packet2_utils_vu_add_end_tag(pkt);
     SyncDCache(pkt->base, pkt->next); /* sem FlushCache total */
     dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 0);
-#ifdef MGE_REBIRTH
     /* REBIRTH: espera o FLUSH+MSKPATH3(0) executar antes de
      * liberar o proximo passe PATH3. Sem isso o pacote de
      * estado da sombra (DATE/ZMSK/blend) podia ser mascarado
@@ -5105,13 +5096,6 @@ static void vu1_flush(void)
     dma_channel_wait(DMA_CHANNEL_VIF1, 0);
     vu_inflight = 0;
     return;
-#endif
-    /* Overlap (conceito freak): nao espera o FLUSHA aqui.
-     * EE monta o proximo material enquanto VU1/GIF drenam;
-     * a espera acontece antes de reusar este pacote
-     * (vu1_draw_batch) e antes do estado PATH3 do proximo
-     * material (loop de passes ja espera vu_inflight). */
-    vu_inflight = 1;
 }
 
 static vu_qword *vu_input_stage(void) { return vu_input[vu_stage]; }
@@ -5754,11 +5738,7 @@ static void sky_grad_vert(sprite_batch *batch, float x, float y,
      * ha receptor opaco (alpha 128). Legacy escrevia 0x80 e a
      * sombra pintava cinza sobre o fundo onde o VU1 perdia
      * cobertura do terreno. Alpha 0 apagava o ceu (blend As). */
-#ifdef MGE_REBIRTH
     color.a = 127;
-#else
-    color.a = 0x80;
-#endif
     color.q = 1.0f;
     a.x = (unsigned short)((GS_OX + x) * 16.0f);
     a.y = (unsigned short)((GS_OY + y) * 16.0f);
@@ -6446,16 +6426,8 @@ int main(void)
         elapsed = 2.0f;
         menu_open = 0;
         overlay_on = 0;
-#ifdef MGE_REBIRTH
         cfg_effects = 0;
         cfg_shadows = 0;
-#elif defined(MGE_LAB_NOSHADOW)
-        cfg_effects = 1;
-        cfg_shadows = 0;
-#else
-        cfg_effects = 1;
-        cfg_shadows = 1;
-#endif
         cfg_fps_cap = 60;
         quality_level = 0;
 #if MGE_EQUIV_CAPTURE == 3
@@ -6975,11 +6947,7 @@ int main(void)
         b_flat.strip_seg_buf = NULL; b_flat.strip_seg_cap = 0; b_flat.vu_model = NULL; b_flat.vu_alpha = 0;
         b_env.slots = env_slots; b_env.count = 0;
         b_env.limit = ENV_CPU_SLOTS; b_env.textured = 1;
-#ifdef MGE_REBIRTH
         b_env.vu_verts = NULL; /* compat: env/modelo textura CPU ate equivaler */
-#else
-        b_env.vu_verts = env_vu;
-#endif
         b_env.vu_count = 0;
         b_env.vu_limit = 900; b_env.strip_start = -1;
         b_env.strip_seg_buf = NULL; b_env.strip_seg_cap = 0; b_env.vu_model = NULL; b_env.vu_alpha = 0;
@@ -7335,17 +7303,10 @@ int main(void)
                  * ficava quase sem sombra; sem sombras MAE 0,06.
                  * Anti-empilhamento completo: cada pixel de
                  * receptor escurece uma vez, nos dois caminhos. */
-#ifdef MGE_REBIRTH
                 q = gs_ad(q, 0x47, (sec == 5 || sec == 6) ?
                     ((1ULL << 14) | (1ULL << 15) |
                      (1ULL << 16) | (2ULL << 17)) :
                     sec >= 7 ?
-#else
-                q = gs_ad(q, 0x47, sec == 5 ?
-                    ((1ULL << 14) | (1ULL << 15) |
-                     (1ULL << 16) | (2ULL << 17)) :
-                    sec >= 6 ?
-#endif
                     ((1ULL << 16) | (2ULL << 17)) :
                     (1ULL | (6ULL << 1) |
                      (1ULL << 16) | (2ULL << 17)));
