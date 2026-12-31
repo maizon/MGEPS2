@@ -18,9 +18,9 @@
 ; 13 difusa rgb + 0.7246   14 fill rgb + 1
 ; 15 tint rgb + 128        16 GIFtag packed ST/RGBAQ/XYZ2
 ; 17..20 colunas da matriz modelo (mundo = M * local, w=1)
-; 21 flags: w=1 aplica modelo (mtir le w) (pos antes do VP, normal pela
-;    3x3, fog sobre pos_mundo); x=0 ignora (identico ao mundo
-;    estatico). Teste 1x por lote: dois loops, sem branch/vertice.
+; 21 caps Gouraud xyz [1.22,1.15,1.12] + flags w: 1 aplica modelo
+;    (mtir le w; pos antes do VP, normal pela 3x3, fog sobre pos_mundo);
+;    2 alpha/sombra; 0 mundo estatico. Teste 1x por lote.
 ; 22.. por vertice (3 qwords, 48B): pos+u, normal+v, cor+code.
 ; Saida em 512: GIFtag + STQ/RGBAQ/XYZ2 por vertice (max 163,
 ; limitado pela entrada: (512-22)/3).
