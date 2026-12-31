@@ -1611,7 +1611,7 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
         alpha = 128;
     }
     /* Fog por distancia ao quadrado com smoothstep: sem sqrtf por
-     * vertice (caminho quente; visual equivalente entre 45-115 m). */
+     * vertice (caminho quente; fog consistente entre 70-145 m). */
     float dx = v->pos.x - cam_pos.x;
     float dy = v->pos.y - cam_pos.y;
     float dz = v->pos.z - cam_pos.z;
