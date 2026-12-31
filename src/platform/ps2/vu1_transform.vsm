@@ -333,6 +333,7 @@ mge_vu1_vert_model:
 	muli.w	VF29, VF29, I	NOP
 	NOP	NOP
 	NOP	NOP
+	NOP	NOP
 	max.w	VF29, VF29, VF17	NOP
 	NOP	NOP
 	NOP	NOP
