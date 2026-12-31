@@ -5,7 +5,8 @@ CORE_SRC := src/arena.c src/math3d.c src/chunk.c src/stream.c src/camera.c src/c
 
 .PHONY: test bench clean ps2-check
 
-test: build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache build/test_round48_core build/test_texquant build/test_visgrid build/test_mgtx build/test_audit_p0 build/test_audit_p1 build/test_vu1_ref build/test_clip_cmdlist build/test_stream_long build/test_fmv_ipu build/test_race build/test_disc_stream build/test_terrain build/test_sky build/test_lighting build/test_material_presets build/test_quality_governor
+test: build/test_batch_capacity build/test_core build/test_systems build/test_chunk_io build/test_anim_vehicle build/test_gameplay build/test_world build/test_fmv build/test_fx build/test_render build/test_save_world build/test_chunk_cache build/test_round48_core build/test_texquant build/test_visgrid build/test_mgtx build/test_audit_p0 build/test_audit_p1 build/test_vu1_ref build/test_clip_cmdlist build/test_stream_long build/test_fmv_ipu build/test_race build/test_disc_stream build/test_terrain build/test_sky build/test_lighting build/test_material_presets build/test_quality_governor
+	./build/test_batch_capacity
 	./build/test_core
 	./build/test_systems
 	./build/test_chunk_io
@@ -62,6 +63,10 @@ build/test_gameplay: tests/test_gameplay.c $(CORE_SRC)
 build/test_systems: tests/test_systems.c $(CORE_SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) tests/test_systems.c $(CORE_SRC) -lm -o $@
+
+build/test_batch_capacity: tests/test_batch_capacity.c
+	mkdir -p build
+	$(CC) $(CFLAGS) tests/test_batch_capacity.c -o $@
 
 build/test_core: tests/test_core.c $(CORE_SRC)
 	mkdir -p build
