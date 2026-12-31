@@ -982,6 +982,35 @@ static void init_pad(void)
     }
 }
 
+/* Carrega a posicao persistida no slot 0. A leitura e adiada ate
+ * depois do primeiro frame para nao atrasar a apresentacao inicial. */
+static void load_from_memory_card(mge_vec3 *player_position)
+{
+    unsigned char bytes[MGE_SAVE_SIZE];
+    mge_save_data data;
+    int ret, fd;
+
+    if (player_position == NULL) return;
+    SifLoadModule("rom0:MCMAN", 0, NULL);
+    SifLoadModule("rom0:MCSERV", 0, NULL);
+    if (mcInit(MC_TYPE_MC) < 0) return;
+    mcOpen(0, 0, "MGEPS2/save.bin", O_RDONLY);
+    mcSync(0, NULL, &fd);
+    if (fd < 0) return;
+    mcRead(fd, bytes, MGE_SAVE_SIZE);
+    mcSync(0, NULL, &ret);
+    mcClose(fd);
+    mcSync(0, NULL, &fd);
+    if (ret == MGE_SAVE_SIZE &&
+        mge_save_deserialize(bytes, MGE_SAVE_SIZE, &data) == MGE_SAVE_OK &&
+        data.slot == 0) {
+        *player_position = data.position;
+        save_status = "LOAD OK";
+    } else {
+        save_status = "LOAD ERR";
+    }
+}
+
 /* Save no memory card (melhor esforco): X no pad grava o slot 0.
  * Sem cartao, falha em silencio e o programa continua. */
 static void save_to_memory_card(mge_vec3 player_position)
@@ -4431,6 +4460,7 @@ int main(void)
              * visivel antes de cada um. */
             boot_stage("CHUNK", 6);
             audio_beep(990);
+            load_from_memory_card(&cam_pos);
             try_load_chunk_file();
             boot_stage("AUDIO", 7);
             audio_init_best_effort();
