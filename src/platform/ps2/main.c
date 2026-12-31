@@ -1703,12 +1703,15 @@ static int batch_force_cpu = 0;
 static int sphere_fully_inside(float cx, float cy, float cz, float r)
 {
     int i;
+    if (!mge_batch_float_valid(cx) || !mge_batch_float_valid(cy) ||
+        !mge_batch_float_valid(cz) || !mge_batch_float_valid(r) || r < 0.0f)
+        return 0;
     for (i = 0; i < 6; i++) {
         float d = frustum_planes[i].normal.x * cx +
                   frustum_planes[i].normal.y * cy +
                   frustum_planes[i].normal.z * cz +
                   frustum_planes[i].d;
-        if (d <= r) return 0;
+        if (!mge_batch_float_valid(d) || d <= r) return 0;
     }
     return 1;
 }
@@ -1770,8 +1773,6 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             return;
         }
     }
-    float pcx[3], pcy[3], pcz[3], pcw[3];
-    int have_clip = 0;
     /* Lista depois da regiao strip: vu1_draw_batch trataria
      * estes vertices como strip (segmentos nao registrados)
      * = triangulos pretos/conectados mexendo. Vai CPU. */
@@ -2007,11 +2008,14 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
  * que o lote VU1 (163) e recusado (chamador divide). */
 static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
 {
-    int i;
-    if (!vu_world_enabled || batch->vu_verts == NULL || n < 3 ||
+    int i, seg_count;
+    if (!vu_world_enabled || batch == NULL || verts == NULL ||
+        batch->vu_verts == NULL || n < 3 ||
         n > VU_WORLD_MAX_VERTS || batch->strip_seg_buf == NULL)
         return 0;
-    if (!mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, n))
+    seg_count = batch->strip_start < 0 ? 0 : batch->strip_seg_count;
+    if (seg_count < 0 || seg_count >= batch->strip_seg_cap ||
+        !mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, n))
         return 0;
     /* Validate the whole strip before changing either strip metadata
      * or vu_count: a bad vertex must leave the collector untouched. */
@@ -2032,9 +2036,6 @@ static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
         batch->strip_segs = batch->strip_seg_buf;
         batch->strip_seg_count = 0;
     }
-    if (batch->strip_seg_count < 0 ||
-        batch->strip_seg_count >= batch->strip_seg_cap)
-        return 0;
     for (i = 0; i < n; i++) {
         emit_vertex v = verts[i];
         if (i < 2) v.a = 0; /* ADC: 2 primeiros nao geram tri */
@@ -3636,6 +3637,7 @@ static void emit_player(batch_t *batch, const mge_mat4 *vp,
         int vi, vu_path = vu_world_enabled && batch->vu_verts != NULL &&
             mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1,
                                    ROGUE_STRIP_VERTS) &&
+            mge_batch_float_valid(player_heading) &&
             /* esfera inteira no frustum: strip cru no VU1;
              * cortando near/borda, CPU clipa (sem spike) */
             sphere_fully_inside(player.position.x,
