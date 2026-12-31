@@ -321,7 +321,8 @@ static float vu0_dot3(float ax, float ay, float az,
  * guarda de near/borda do EE escalar. Colunas da VP em
  * vf4..vf7, posicao em vf8 (w=1). */
 static void vu0_clip3(const float *m, const mge_vec3 p[3],
-                      float cx[3], float cy[3], float cw[3])
+                      float cx[3], float cy[3], float cz[3],
+                      float cw[3])
 {
     static float cols[16] __attribute__((aligned(16)));
     static float pos[12] __attribute__((aligned(16)));
@@ -358,7 +359,8 @@ static void vu0_clip3(const float *m, const mge_vec3 p[3],
         "sqc2 $vf9, 32(%0)\n"
         : : "r"(outv), "r"(cols), "r"(pos) : "memory");
     for (i = 0; i < 3; i++) {
-        cx[i]=outv[i*4+0]; cy[i]=outv[i*4+1]; cw[i]=outv[i*4+3];
+        cx[i]=outv[i*4+0]; cy[i]=outv[i*4+1];
+        cz[i]=outv[i*4+2]; cw[i]=outv[i*4+3];
     }
     vu0_ops += 3;
 }
@@ -1743,14 +1745,16 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
         batch->vu_verts != NULL) {
         int ok = 1;
         { mge_vec3 pp[3] = {tri[0].pos, tri[1].pos, tri[2].pos};
-          vu0_clip3(vp->m, pp, pcx, pcy, pcw); }
+          vu0_clip3(vp->m, pp, pcx, pcy, pcz, pcw); }
         for (i = 0; i < 3; i++) {
             float cx = pcx[i], cy = pcy[i], cw = pcw[i];
-            /* 0039 EE: sem cz na guarda -- cw=-view_z, faixa
-             * [0,35..115] cobre near 0,3/far 120. Triangulo
-             * cruzando a borda: clipping CPU (Sutherland) em
-             * vez do clamp VU1 que deformava STQ/cor. */
+            /* Guarda com cz: sem ele, tri alem do far (cz>cw)
+             * ia cru ao VU1 e o ADC matava o tri INTEIRO
+             * (montanha/terreno cruzando o far sumia so com
+             * VU); a CPU clipa e desenha a parte visivel.
+             * Cruzando near/far/borda: clipping CPU. */
             if (!(cw > 0.35f) || cw > 115.0f ||
+                pcz[i] < -cw || pcz[i] > cw ||
                 cx < -1.15f * cw || cx > 1.15f * cw ||
                 cy < -1.15f * cw || cy > 1.15f * cw) {
                 ok = 0;
@@ -4952,7 +4956,8 @@ static void vu1_flush(void)
     packet2_vif_nop(pkt, 0);
     packet2_chain_close_tag(pkt);
     packet2_utils_vu_add_end_tag(pkt);
-    dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 1);
+    SyncDCache(pkt->base, pkt->next); /* sem FlushCache total */
+    dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 0);
     /* Overlap (conceito freak): nao espera o FLUSHA aqui.
      * EE monta o proximo material enquanto VU1/GIF drenam;
      * a espera acontece antes de reusar este pacote
@@ -5147,17 +5152,16 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         /* Double-buffer EE: empacotou este lote enquanto o
          * anterior rodava; espera so antes de sobrescrever DMEM. */
         if (vu_inflight) dma_channel_wait(DMA_CHANNEL_VIF1, 0);
-        /* UNPACK e REF: o DMA le vu_input direto da RAM, sem
-         * copiar p/ o pacote. Sem SyncDCache do range usado, o
-         * DMA lia linhas velhas (DCache write-back do EE nao e
-         * snooped pelo DMA): cabecalho/vertices do lote anterior
-         * ou lixo -- geometria sumindo/triangulo errado com VU
-         * ligado, pior que CPU, mascarado no PCSX2 e exposto no
-         * ARMSX2/PS2 real. Mesmo cuidado ja existia nos slots
-         * CPU (SyncDCache antes do REF do GIF); faltava aqui.
-         * Range = cabecalho 22q + vertices do lote. */
+        /* Cache: send_packet2 com flush_cache=1 chamava
+         * FlushCache(0) TOTAL a cada lote (~100x/frame: writeback
+         * da DCache inteira + EE recomecando frio no lote
+         * seguinte -- custo EE puro, o gargalo medido). O UNPACK
+         * e REF (DMA le vu_input e as tags do pacote direto da
+         * RAM), entao basta SyncDCache dos ranges usados:
+         * vu_input (cabecalho 22q + vertices) e tags do pacote. */
         SyncDCache(vu_input, vu_input + 22 + count * 3);
-        dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 1);
+        SyncDCache(pkt->base, pkt->next);
+        dma_channel_send_packet2(pkt, DMA_CHANNEL_VIF1, 0);
         vu_inflight = 1;
         vu_stage ^= 1;
         sent += count;
@@ -6750,9 +6754,13 @@ int main(void)
         /* sem backdrop: horizonte e o proprio mapa (montanhas
          * da floresta + fog), nada do terreno antigo. */
         if (cfg_real_map) {
+            /* Jogador ANTES da floresta: se coletor VU1/slots
+             * lotarem em vista densa, o descarte e do fundo
+             * (perto->longe), nunca do boneco. Z-buffer resolve
+             * a oclusao; ordem aqui so decide prioridade. */
+            emit_player(&b_flat, &vp, cam_pos, elapsed);
             emit_real_map(&b_ground, &b_road, &b_build, &b_flat,
                           &b_alpha, &vp, cam_pos, elapsed);
-            emit_player(&b_flat, &vp, cam_pos, elapsed);
             if (cfg_shadows && !vehicle_driving)
                 emit_contact_shadow_ex(&b_alpha, &vp, cam_pos,
                     player.position.x - 0.28f, 0.035f, player.position.z - 0.20f,
@@ -7134,6 +7142,19 @@ int main(void)
                 if (need_finish) {
                     draw_wait_finish();
                     vu1_draw_batch(src, &vp, cam_pos);
+                    /* Ordenacao PATH1 x PATH3: sem drenar, o
+                     * estado PATH3 do proximo material (DATE/
+                     * ZMSK/blend da sombra, grade fullscreen)
+                     * alcancava a cauda XGKICK deste material
+                     * ainda no GIF = pedaco some/translucido
+                     * so com VU (timing GS do emulador expoe).
+                     * FINISH+espera fecha o passe de verdade. */
+                    dma_wait_fast();
+                    q = packet->data;
+                    q = draw_finish(q);
+                    dma_channel_send_normal(DMA_CHANNEL_GIF,
+                        packet->data, q - packet->data, 0, 0);
+                    draw_wait_finish();
                     pending_gs = 0;
                 } else {
                     pending_gs = 1;
