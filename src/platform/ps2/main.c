@@ -303,8 +303,8 @@ static int player_run = 0, player_jump = 0;
 /* Menu Start + configuracoes */
 static int menu_open = 0, menu_cat = 0, menu_item = 0;
 static int cfg_effects = 1;      /* glow/fumaca/luzes pontuais */
-static int cfg_fps_cap = 30;     /* 30 ou 60 (vsyncs por frame) */
-static int cfg_shadows = 1;
+static int cfg_fps_cap = 60;     /* alvo padrao: 60 Hz (um vsync por frame) */
+static int cfg_shadows = 0;      /* desativadas por padrao: estabilidade/EE budget */
 static char menu_msg[40] = "";
 static int demo_wp = 0;      /* esquina alvo do piloto demo */
 static float go_flash = 0.0f;
@@ -2232,8 +2232,14 @@ static void emit_contact_shadow_layer(batch_t *batch,
         {-0.5f,0.87f},{-0.87f,0.5f},{-1,0},{-0.87f,-0.5f},
         {-0.5f,-0.87f},{0,-1},{0.5f,-0.87f},{0.87f,-0.5f}
     };
-    float center_y = height_fn ? height_fn(cx, cz, height_ctx) + cy : cy;
-    batch_t *core = shadow_core_batch ? shadow_core_batch : batch;
+    float center_y;
+    batch_t *core;
+    /* Sombras de contato sao opcionais. Desligadas nao geram
+     * geometria alpha nem custo de clipping/GS; quando ligadas,
+     * seguem pelo caminho CPU deterministico (veja os batches). */
+    if (!cfg_shadows) return;
+    center_y = height_fn ? height_fn(cx, cz, height_ctx) + cy : cy;
+    core = shadow_core_batch ? shadow_core_batch : batch;
     unsigned char pen_alpha = alpha; /* continuidade nucleo->penumbra, sem degrau */
     int i;
     if (alpha == 0) return;
@@ -6841,23 +6847,26 @@ int main(void)
         b_env.strip_seg_buf = NULL; b_env.strip_seg_cap = 0; b_env.vu_model = NULL; b_env.vu_alpha = 0;
         b_shadow.slots = shadow_slots; b_shadow.count = 0;
         b_shadow.limit = SHADOW_CPU_SLOTS; b_shadow.textured = 0;
-        b_shadow.vu_verts = shadow_vu; b_shadow.vu_count = 0;
-        b_shadow.vu_limit = 4096; b_shadow.strip_start = -1;
+        /* Alpha/sombra fica no EE: o loop alpha VU1 ainda nao
+         * aplica fog e seu ADC pode descartar o disco inteiro na
+         * borda. A geometria opaca continua acelerada pela VU1. */
+        b_shadow.vu_verts = NULL; b_shadow.vu_count = 0;
+        b_shadow.vu_limit = 0; b_shadow.strip_start = -1;
         b_shadow.strip_seg_buf = NULL; b_shadow.strip_seg_cap = 0;
-        b_shadow.vu_model = NULL; b_shadow.vu_alpha = 1;
+        b_shadow.vu_model = NULL; b_shadow.vu_alpha = 0;
         shadow_core_batch = &b_shadow;
         b_alpha.slots = alpha_slots; b_alpha.count = 0;
         b_alpha.limit = ALPHA_CPU_SLOTS; b_alpha.textured = 0;
-        b_alpha.vu_verts = alpha_vu; b_alpha.vu_count = 0;
-        b_alpha.vu_limit = 6144; b_alpha.strip_start = -1;
+        b_alpha.vu_verts = NULL; b_alpha.vu_count = 0;
+        b_alpha.vu_limit = 0; b_alpha.strip_start = -1;
         b_alpha.strip_seg_buf = NULL; b_alpha.strip_seg_cap = 0; b_alpha.vu_model = NULL;
-        b_alpha.vu_alpha = 1; /* sombra/alpha transformado no VU1 */
+        b_alpha.vu_alpha = 0; /* CPU/EE: fog e clipping completos */
         b_glow.slots = glow_slots; b_glow.count = 0;
         b_glow.limit = GLOW_CPU_SLOTS; b_glow.textured = 0;
-        b_glow.vu_verts = glow_vu; b_glow.vu_count = 0;
-        b_glow.vu_limit = 3072; b_glow.strip_start = -1;
+        b_glow.vu_verts = NULL; b_glow.vu_count = 0;
+        b_glow.vu_limit = 0; b_glow.strip_start = -1;
         b_glow.strip_seg_buf = NULL; b_glow.strip_seg_cap = 0; b_glow.vu_model = NULL;
-        b_glow.vu_alpha = 1;
+        b_glow.vu_alpha = 0; /* CPU/EE junto dos demais efeitos alpha */
         emit_vehicle(&b_flat, &b_env, &b_alpha, &b_glow, &vp, cam_pos,
                      cfg_real_map ? rm_shadow_receiver_y : NULL);
         /* sem backdrop: horizonte e o proprio mapa (montanhas
@@ -7707,7 +7716,8 @@ int main(void)
                     if (overlay_on != 0 || menu_open)
                         frame_ms_push(frame_period_ms); /* P95 so c/ monitor */
                     quality_level = mge_quality_governor_update(
-                        &quality_gov, frame_period_ms, 33.33f);
+                        &quality_gov, frame_period_ms,
+                        cfg_fps_cap == 60 ? 16.67f : 33.33f);
                 }
                 else
                     fps_ticks = now; /* boot/menu longo nao polui */
