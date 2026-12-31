@@ -2010,6 +2010,15 @@ static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
         return 0;
     for (i = 0; i < n; i++) {
         emit_vertex v = verts[i];
+        if (!mge_batch_float_valid(v.pos.x) ||
+            !mge_batch_float_valid(v.pos.y) ||
+            !mge_batch_float_valid(v.pos.z) ||
+            !mge_batch_float_valid(v.u) ||
+            !mge_batch_float_valid(v.v) ||
+            !mge_batch_float_valid(v.normal.x) ||
+            !mge_batch_float_valid(v.normal.y) ||
+            !mge_batch_float_valid(v.normal.z))
+            return 0;
         if (i < 2) v.a = 0; /* ADC: 2 primeiros nao geram tri */
         batch->vu_verts[batch->vu_count++] = v;
     }
@@ -2079,7 +2088,10 @@ static void batch_strip_add_guarded(batch_t *batch,
         int ok = 1, k;
         for (k = 0; k < 3; k++) {
             int j = i + k;
-            if (!(cw[j] > 0.35f) || cw[j] > 115.0f ||
+            if (!mge_batch_float_valid(cx[j]) ||
+                !mge_batch_float_valid(cy[j]) ||
+                !mge_batch_float_valid(cw[j]) ||
+                !(cw[j] > 0.35f) || cw[j] > 115.0f ||
                 cx[j] < -1.15f * cw[j] || cx[j] > 1.15f * cw[j] ||
                 cy[j] < -1.15f * cw[j] || cy[j] > 1.15f * cw[j]) {
                 ok = 0;
@@ -3604,7 +3616,8 @@ static void emit_player(batch_t *batch, const mge_mat4 *vp,
         const short *pos = rc->pos + frame * ROGUE_VERTS * 3;
         const unsigned char *col = rc->col + frame * ROGUE_VERTS * 3;
         int vi, vu_path = vu_world_enabled && batch->vu_verts != NULL &&
-            batch->vu_count + ROGUE_STRIP_VERTS <= batch->vu_limit &&
+            mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1,
+                                   ROGUE_STRIP_VERTS) &&
             /* esfera inteira no frustum: strip cru no VU1;
              * cortando near/borda, CPU clipa (sem spike) */
             sphere_fully_inside(player.position.x,
@@ -3704,7 +3717,7 @@ static void emit_quad_distant(batch_t *batch, const mge_mat4 *vp,
     emit_vertex corner[4];
     unsigned char sr, sg, sb;
     int i;
-    if (batch->count + 18 > batch->limit) {
+    if (!batch_can_append_vertices(batch, 6)) {
         emit_quad(batch, vp, cam, x0, z0, x1, z1, y, r, g, b);
         return;
     }
@@ -3716,7 +3729,11 @@ static void emit_quad_distant(batch_t *batch, const mge_mat4 *vp,
         float cy = m[1]*px[i] + m[5]*y + m[9]*pz[i] + m[13];
         float cz = m[2]*px[i] + m[6]*y + m[10]*pz[i] + m[14];
         float cw = m[3]*px[i] + m[7]*y + m[11]*pz[i] + m[15];
-        if (!(cw > 0.05f) || cz < -cw || cz > cw) {
+        if (!mge_batch_float_valid(cx) ||
+            !mge_batch_float_valid(cy) ||
+            !mge_batch_float_valid(cz) ||
+            !mge_batch_float_valid(cw) ||
+            !(cw > 0.05f) || cz < -cw || cz > cw) {
             emit_quad(batch, vp, cam, x0, z0, x1, z1, y, r, g, b);
             return;
         }
