@@ -146,6 +146,18 @@
 #define ALPHA_CPU_SLOTS 20000
 #define SHADOW_CPU_SLOTS 12000
 #define GLOW_CPU_SLOTS 16000
+/* GIF DMA REF QWC is a 16-bit field. Keep every collector below
+ * that hardware ceiling even when capacities are enlarged. */
+#if ((GROUND_CPU_SLOTS + 1) / 2 > 0xFFFF) || \
+    ((ROAD_CPU_SLOTS + 1) / 2 > 0xFFFF) || \
+    ((BUILD_CPU_SLOTS + 1) / 2 > 0xFFFF) || \
+    ((FLAT_CPU_SLOTS + 1) / 2 > 0xFFFF) || \
+    ((ENV_CPU_SLOTS + 1) / 2 > 0xFFFF) || \
+    ((ALPHA_CPU_SLOTS + 1) / 2 > 0xFFFF) || \
+    ((SHADOW_CPU_SLOTS + 1) / 2 > 0xFFFF) || \
+    ((GLOW_CPU_SLOTS + 1) / 2 > 0xFFFF)
+#error "Renderer CPU slot capacity exceeds GIF DMA REF QWC"
+#endif
 
 static framebuffer_t frame[2];
 static zbuffer_t zbuffer;
