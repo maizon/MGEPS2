@@ -1815,7 +1815,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 }
                 for (i = 0; i < 3; i++) {
                     batch_vertex(batch, cam_pos, &tri[i], sx[i], sy[i],
-                                 cz[i] * invw[i] * 0.5f + 0.5f, invw[i]);
+                                 cz[i] * invw[i] * 0.5f + 0.5f, invw[i], 0);
                 }
                 return;
             }
@@ -1898,7 +1898,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                     batch_vertex(batch, cam_pos, &v,
                                  (cx * invw * 0.5f + 0.5f) * SCREEN_W,
                                  (0.5f - cy * invw * 0.5f) * SCREEN_H,
-                                 cz * invw * 0.5f + 0.5f, invw);
+                                 cz * invw * 0.5f + 0.5f, invw, 0);
                 }
             }
         }
@@ -3657,7 +3657,7 @@ static void emit_quad_distant(batch_t *batch, const mge_mat4 *vp,
     for (i = 0; i < 6; i++) {
         int k = idx[i];
         batch_vertex(batch, cam, &corner[k], sx[k], sy[k],
-                     dep[k], invw[k]);
+                     dep[k], invw[k], 1);
     }
 }
 
