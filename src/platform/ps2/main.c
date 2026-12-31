@@ -2859,7 +2859,6 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
         for (dx = -4; dx <= 4; dx++) {
             int cx = ccx + dx, cz = ccz + dz;
             float ox = cx * CHUNK_SIZE, oz = cz * CHUNK_SIZE;
-            int loaded = chunk_is_loaded(cx, cz);
             mge_lod lod = mge_chunk_lod(grid, cx, cz, cam_pos);
             unsigned char gr, gg, gb;
             int i, buildings;
@@ -2879,11 +2878,6 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                     gr = 118; gg = 162; gb = 84; /* grama quente */
                 } else {
                     gr = 106; gg = 150; gb = 78;
-                }
-                if (!loaded) {
-                    gr = (unsigned char)((gr + 120) / 2);
-                    gg = (unsigned char)((gg + 140) / 2);
-                    gb = (unsigned char)((gb + 130) / 2);
                 }
                 emit_quad(batch_ground, vp, cam_pos, ox, oz,
                           ox + CHUNK_SIZE, oz + CHUNK_SIZE, 0.0f,
@@ -2908,10 +2902,12 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                           ox + CHUNK_SIZE, oz + 3.0f, 0.08f,
                           150, 150, 152);
             }
-            if (!loaded) {
-                continue;
-            }
-            buildings = (lod == MGE_LOD_DETAIL) ? 4 : 1;
+            /* Silhuetas determinísticas permanecem visíveis antes
+             * do streaming e em todos os níveis de LOD. Assim o prédio
+             * não nasce quando o chunk termina de carregar nem some/
+             * reaparece na fronteira entre LOD simples e detalhado.
+             * Os adornos continuam limitados ao LOD de detalhe. */
+            buildings = 4;
             for (i = 0; i < buildings; i++) {
                 float bx, bz, half, height;
                 const unsigned char *col =
@@ -2929,7 +2925,7 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                 /* Sombra assada refinada: 3 camadas alpha na
                  * direcao oposta ao sol (+x/+z), comprimento por
                  * altura; borda externa some (sem quad duro). */
-                if (buildings == 4 &&
+                if (lod == MGE_LOD_DETAIL &&
                     (bx - cam_pos.x) * (bx - cam_pos.x) +
                     (bz - cam_pos.z) * (bz - cam_pos.z) < 42.0f * 42.0f) {
                     float sl = height * 0.28f;
@@ -2955,7 +2951,7 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                          col[0], col[1], col[2]);
                 facade_u_off = 0.0f; facade_v_off = 0.0f;
                 facade_density = 1.0f;
-                if (buildings == 4 &&
+                if (lod == MGE_LOD_DETAIL &&
                     (bx - cam_pos.x) * (bx - cam_pos.x) +
                     (bz - cam_pos.z) * (bz - cam_pos.z) < 26.0f * 26.0f) {
                     static const unsigned char sign_col[5][3] = {
@@ -5180,23 +5176,25 @@ int main(void)
                 int c;
                 for (c = 0; c < 5; c++) {
                     float cx = fmodf((float)c * 173.0f +
-                                     elapsed * 4.0f, 760.0f) - 60.0f;
+                                     elapsed * 3.0f, 820.0f) - 110.0f;
                     float cy = 30.0f + (float)(c % 3) * 34.0f;
-                    /* Nuvem com volume: base sombreada quente,
-                     * corpo e cupulas escalonadas (sem retangulo
-                     * chapado unico). */
-                    sky_rect_a(&sky, cx + 6, cy + 13, 84, 7,
-                               232, 188, 168, 40);
-                    sky_rect_a(&sky, cx, cy + 4, 96, 12,
-                               250, 218, 196, 52);
-                    sky_rect_a(&sky, cx + 12, cy - 4, 62, 12,
-                               255, 234, 210, 62);
-                    sky_rect_a(&sky, cx + 26, cy - 12, 38, 11,
-                               255, 242, 222, 68);
-                    sky_rect_a(&sky, cx + 58, cy - 7, 30, 9,
-                               253, 238, 216, 56);
-                    sky_rect_a(&sky, cx + 18, cy - 17, 20, 7,
-                               255, 246, 230, 60);
+                    /* Nuvens em faixas estreitas: contorno escalonado
+                     * suave, sem grandes placas sobrepostas. Alpha
+                     * reduzido evita manchas/brilhos acumulados no GS. */
+                    sky_rect_a(&sky, cx + 12, cy + 10, 66, 5,
+                               224, 196, 184, 24);
+                    sky_rect_a(&sky, cx + 5, cy + 5, 82, 5,
+                               238, 214, 202, 28);
+                    sky_rect_a(&sky, cx, cy, 94, 6,
+                               246, 226, 214, 34);
+                    sky_rect_a(&sky, cx + 9, cy - 6, 74, 6,
+                               250, 234, 222, 38);
+                    sky_rect_a(&sky, cx + 22, cy - 11, 48, 5,
+                               252, 240, 230, 34);
+                    sky_rect_a(&sky, cx + 34, cy - 15, 26, 4,
+                               255, 246, 238, 30);
+                    sky_rect_a(&sky, cx + 70, cy - 3, 18, 4,
+                               246, 230, 218, 26);
                 }
             }
             q += (sky.count + 1) / 2;
