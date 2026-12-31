@@ -15,8 +15,11 @@ assert "q[7].f[3] = 1.0f / 16125.0f;" in MAIN
 assert VU1.count("loi\t4900") == 2
 assert "loi\t2025" not in VU1
 
-# O shader deve manter os dois caminhos opacos (estatico e modelo)
-# alinhados; ambos calculam fog a partir da distancia ao observador.
+# CPU fallback deve sombrear alpha=128 como AO cheio, igual ao VU1.
+assert "if (alpha >= 128)" in MAIN
+assert "float ao = alpha == 128 ? 1.0f :" in MAIN
+
+# Os dois caminhos opacos (estatico e modelo) usam o mesmo fog.
 assert VU1.count("loi\t4900") == 2
 
 print("VU1 shader contract: fog CPU/VU1 alinhado (70m-145m)")
