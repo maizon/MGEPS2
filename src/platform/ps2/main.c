@@ -1592,7 +1592,8 @@ static __attribute__((always_inline)) inline void shade_rgb(unsigned char r, uns
 
 static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
                          const emit_vertex *v,
-                         float sx, float sy, float depth, float invw)
+                         float sx, float sy, float depth, float invw,
+                         int pre_shaded)
 {
     color_t color;
     xyz_t xyz;
@@ -1605,12 +1606,14 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
          * o restante da mesma malha processada pelo VU1. */
         float ao = alpha == 128 ? 1.0f :
                    (alpha - 128.0f) / 127.0f;
-        unsigned char sr, sg, sb;
-        shade_rgb(r, g, b, v->normal.x, v->normal.y, v->normal.z,
-                  &sr, &sg, &sb);
-        r = (unsigned char)(sr * ao);
-        g = (unsigned char)(sg * ao);
-        b = (unsigned char)(sb * ao);
+        if (!pre_shaded) {
+            unsigned char sr, sg, sb;
+            shade_rgb(r, g, b, v->normal.x, v->normal.y, v->normal.z,
+                      &sr, &sg, &sb);
+            r = (unsigned char)(sr * ao);
+            g = (unsigned char)(sg * ao);
+            b = (unsigned char)(sb * ao);
+        }
         alpha = 128;
     }
     /* Fog por distancia ao quadrado com smoothstep: sem sqrtf por
