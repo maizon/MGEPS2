@@ -27,6 +27,14 @@ assert "q[21].f[1] = 1.15f;" in MAIN
 assert "q[21].f[2] = 1.12f;" in MAIN
 assert VU1.count("mini.xyz\tVF23, VF23, VF15") == 2
 assert VU1.count("lq\tVF15, 21(VI00)") == 2
+shader_lines = VU1.splitlines()
+for marker in ("mini.xyz\tVF23, VF23, VF15"):
+    clamp_lines = [i for i, line in enumerate(shader_lines) if marker in line]
+    load_lines = [i for i, line in enumerate(shader_lines)
+                  if "lq\tVF15, 21(VI00)" in line]
+    assert len(clamp_lines) == len(load_lines) == 2
+    assert all(clamp - load >= 5
+               for load, clamp in zip(load_lines, clamp_lines))
 
 # CPU fallback deve sombrear alpha=128 como AO cheio, igual ao VU1.
 assert "if (alpha >= 128)" in MAIN
