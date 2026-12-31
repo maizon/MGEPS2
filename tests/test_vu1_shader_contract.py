@@ -28,7 +28,7 @@ assert "q[21].f[2] = 1.12f;" in MAIN
 assert VU1.count("mini.xyz\tVF23, VF23, VF15") == 2
 assert VU1.count("lq\tVF15, 21(VI00)") == 2
 shader_lines = VU1.splitlines()
-for marker in ("mini.xyz\tVF23, VF23, VF15"):
+for marker in ("mini.xyz\tVF23, VF23, VF15",):
     clamp_lines = [i for i, line in enumerate(shader_lines) if marker in line]
     load_lines = [i for i, line in enumerate(shader_lines)
                   if "lq\tVF15, 21(VI00)" in line]
