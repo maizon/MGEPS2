@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: mgeps2-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   host-tests:
     name: Host regression tests
