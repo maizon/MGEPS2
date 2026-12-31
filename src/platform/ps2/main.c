@@ -4951,9 +4951,8 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         vu_input[6].f[0] = cam_pos.x;
         vu_input[6].f[1] = cam_pos.y;
         vu_input[6].f[2] = cam_pos.z;
-        /* GIFtag packed PRE: Gouraud, texturizado ou flat,
-         * SEM AA1/blend/fog de hardware. PRIM: lista=3,
-         * tristrip=4 (+IIP 8, +TME 16 se texturizado). */
+        /* GIFtag packed PRE: PRIM explicito. Sem AA1/fog;
+         * ABE e habilitado abaixo somente nos passes alpha. */
         /* PRIM do GIFtag substitui o PRIM do GS porque PRE=1.
          * Os passes alpha (sombra e glow) precisam carregar ABE
          * aqui; configurar ALPHA no EE, sozinho, nao habilita
