@@ -1722,11 +1722,6 @@ static int skip_guard_begin(float cx, float cy, float cz, float r,
 }
 static void skip_guard_end(int prev) { batch_skip_guard = prev; }
 
-static int batch_float_valid(float value)
-{
-    return value == value && value <= 1.0e20f && value >= -1.0e20f;
-}
-
 static int batch_can_append_vertices(const batch_t *batch, int vertices)
 {
     int slots_per_vertex;
@@ -1747,14 +1742,14 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
         return;
     }
     for (i = 0; i < 3; i++) {
-        if (!batch_float_valid(tri[i].pos.x) ||
-            !batch_float_valid(tri[i].pos.y) ||
-            !batch_float_valid(tri[i].pos.z) ||
-            !batch_float_valid(tri[i].u) ||
-            !batch_float_valid(tri[i].v) ||
-            !batch_float_valid(tri[i].normal.x) ||
-            !batch_float_valid(tri[i].normal.y) ||
-            !batch_float_valid(tri[i].normal.z)) {
+        if (!mge_batch_float_valid(tri[i].pos.x) ||
+            !mge_batch_float_valid(tri[i].pos.y) ||
+            !mge_batch_float_valid(tri[i].pos.z) ||
+            !mge_batch_float_valid(tri[i].u) ||
+            !mge_batch_float_valid(tri[i].v) ||
+            !mge_batch_float_valid(tri[i].normal.x) ||
+            !mge_batch_float_valid(tri[i].normal.y) ||
+            !mge_batch_float_valid(tri[i].normal.z)) {
             batch_drop_tris++;
             return;
         }
@@ -1792,7 +1787,10 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
              * [0,35..115] cobre near 0,3/far 120. Triangulo
              * cruzando a borda: clipping CPU (Sutherland) em
              * vez do clamp VU1 que deformava STQ/cor. */
-            if (!(cw > 0.35f) || cw > 115.0f ||
+            if (!mge_batch_float_valid(cx) ||
+                !mge_batch_float_valid(cy) ||
+                !mge_batch_float_valid(cw) ||
+                !(cw > 0.35f) || cw > 115.0f ||
                 cx < -1.15f * cw || cx > 1.15f * cw ||
                 cy < -1.15f * cw || cy > 1.15f * cw) {
                 ok = 0;
@@ -1827,10 +1825,10 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 cz[i] = m[2]*p.x + m[6]*p.y + m[10]*p.z + m[14];
                 cw[i] = m[3]*p.x + m[7]*p.y + m[11]*p.z + m[15];
             }
-            if (!batch_float_valid(cx[i]) ||
-                !batch_float_valid(cy[i]) ||
-                !batch_float_valid(cz[i]) ||
-                !batch_float_valid(cw[i]) ||
+            if (!mge_batch_float_valid(cx[i]) ||
+                !mge_batch_float_valid(cy[i]) ||
+                !mge_batch_float_valid(cz[i]) ||
+                !mge_batch_float_valid(cw[i]) ||
                 !(cw[i] > 0.05f) || cz[i] < -cw[i] ||
                 cz[i] > cw[i]) {
                 inside = 0;
@@ -1915,9 +1913,9 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             float cw = m[3]*gout[gi].position.x +
                        m[7]*gout[gi].position.y +
                        m[11]*gout[gi].position.z + m[15];
-            if (!batch_float_valid(cx) || !batch_float_valid(cy) ||
-                !batch_float_valid(cz) || !(cw > 0.001f) ||
-                !batch_float_valid(cw)) {
+            if (!mge_batch_float_valid(cx) || !mge_batch_float_valid(cy) ||
+                !mge_batch_float_valid(cz) || !(cw > 0.001f) ||
+                !mge_batch_float_valid(cw)) {
                 batch_drop_tris += gn - 2;
                 return;
             }
@@ -1938,7 +1936,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 float cw = m[3]*gv->position.x + m[7]*gv->position.y +
                            m[11]*gv->position.z + m[15];
                 emit_vertex v;
-                if (!(cw > 0.001f) || !batch_float_valid(cw)) {
+                if (!(cw > 0.001f) || !mge_batch_float_valid(cw)) {
                     batch_drop_tris += gn - 2;
                     return;
                 }
