@@ -1943,11 +1943,30 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
         /* Fan atomico: valida w de TODOS antes de emitir o 1o
          * vertice; retorno no meio deslocava RGBAQ/XYZ2 seguintes. */
         for (gi = 0; gi < gn; gi++) {
+            const mge_gclip_vertex *gv = &gout[gi];
             const float *m = vp->m;
-            float cw = m[3]*gout[gi].position.x +
-                       m[7]*gout[gi].position.y +
-                       m[11]*gout[gi].position.z + m[15];
-            if (!mge_batch_float_valid(cx) ||
+            float cx = m[0]*gv->position.x + m[4]*gv->position.y +
+                       m[8]*gv->position.z + m[12];
+            float cy = m[1]*gv->position.x + m[5]*gv->position.y +
+                       m[9]*gv->position.z + m[13];
+            float cz = m[2]*gv->position.x + m[6]*gv->position.y +
+                       m[10]*gv->position.z + m[14];
+            float cw = m[3]*gv->position.x + m[7]*gv->position.y +
+                       m[11]*gv->position.z + m[15];
+            if (!mge_batch_float_valid(gv->position.x) ||
+                !mge_batch_float_valid(gv->position.y) ||
+                !mge_batch_float_valid(gv->position.z) ||
+                !mge_batch_float_valid(gv->normal.x) ||
+                !mge_batch_float_valid(gv->normal.y) ||
+                !mge_batch_float_valid(gv->normal.z) ||
+                !mge_batch_float_valid(gv->u) ||
+                !mge_batch_float_valid(gv->v) ||
+                !mge_batch_float_valid(gv->r) ||
+                !mge_batch_float_valid(gv->g) ||
+                !mge_batch_float_valid(gv->b) ||
+                !mge_batch_float_valid(gv->a) ||
+                !mge_batch_float_valid(gv->fog) ||
+                !mge_batch_float_valid(cx) ||
                 !mge_batch_float_valid(cy) ||
                 !mge_batch_float_valid(cz) ||
                 !(cw > 0.001f) || !mge_batch_float_valid(cw)) {
