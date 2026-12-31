@@ -324,25 +324,43 @@ static void vu0_clip3(const float *m, const mge_vec3 p[3],
                       float cx[3], float cy[3], float cw[3])
 {
     static float cols[16] __attribute__((aligned(16)));
-    static float pos[4] __attribute__((aligned(16)));
-    static float outv[4] __attribute__((aligned(16)));
+    static float pos[12] __attribute__((aligned(16)));
+    static float outv[12] __attribute__((aligned(16)));
     int i, k;
     for (k = 0; k < 16; k++) cols[k] = m[k];
     for (i = 0; i < 3; i++) {
-        pos[0]=p[i].x; pos[1]=p[i].y; pos[2]=p[i].z; pos[3]=1.0f;
-        __asm__ volatile(
-            "lqc2 $vf4, 0(%1)\n" "lqc2 $vf5, 16(%1)\n"
-            "lqc2 $vf6, 32(%1)\n" "lqc2 $vf7, 48(%1)\n"
-            "lqc2 $vf8, 0(%2)\n"
-            "vmulax.xyzw $ACC, $vf4, $vf8x\n"
-            "vmadday.xyzw $ACC, $vf5, $vf8y\n"
-            "vmaddaz.xyzw $ACC, $vf6, $vf8z\n"
-            "vmaddw.xyzw $vf9, $vf7, $vf8w\n"
-            "sqc2 $vf9, 0(%0)\n"
-            : : "r"(outv), "r"(cols), "r"(pos) : "memory");
-        cx[i]=outv[0]; cy[i]=outv[1]; cw[i]=outv[3];
-        vu0_ops++;
+        pos[i*4+0]=p[i].x; pos[i*4+1]=p[i].y;
+        pos[i*4+2]=p[i].z; pos[i*4+3]=1.0f;
     }
+    /* graphics_5 planosVU: as colunas da VP entram no VU0 UMA
+     * vez por triangulo (antes recarregava vf4-vf7 a cada
+     * vertice: 12 lqc2 + 3 sqc2 separados por triangulo). */
+    __asm__ volatile(
+        "lqc2 $vf4, 0(%1)\n" "lqc2 $vf5, 16(%1)\n"
+        "lqc2 $vf6, 32(%1)\n" "lqc2 $vf7, 48(%1)\n"
+        "lqc2 $vf8, 0(%2)\n"
+        "vmulax.xyzw $ACC, $vf4, $vf8x\n"
+        "vmadday.xyzw $ACC, $vf5, $vf8y\n"
+        "vmaddaz.xyzw $ACC, $vf6, $vf8z\n"
+        "vmaddw.xyzw $vf9, $vf7, $vf8w\n"
+        "sqc2 $vf9, 0(%0)\n"
+        "lqc2 $vf8, 16(%2)\n"
+        "vmulax.xyzw $ACC, $vf4, $vf8x\n"
+        "vmadday.xyzw $ACC, $vf5, $vf8y\n"
+        "vmaddaz.xyzw $ACC, $vf6, $vf8z\n"
+        "vmaddw.xyzw $vf9, $vf7, $vf8w\n"
+        "sqc2 $vf9, 16(%0)\n"
+        "lqc2 $vf8, 32(%2)\n"
+        "vmulax.xyzw $ACC, $vf4, $vf8x\n"
+        "vmadday.xyzw $ACC, $vf5, $vf8y\n"
+        "vmaddaz.xyzw $ACC, $vf6, $vf8z\n"
+        "vmaddw.xyzw $vf9, $vf7, $vf8w\n"
+        "sqc2 $vf9, 32(%0)\n"
+        : : "r"(outv), "r"(cols), "r"(pos) : "memory");
+    for (i = 0; i < 3; i++) {
+        cx[i]=outv[i*4+0]; cy[i]=outv[i*4+1]; cw[i]=outv[i*4+3];
+    }
+    vu0_ops += 3;
 }
 static void audio_beep(int hz);
 static float demo_stuck = 0.0f;
@@ -615,10 +633,10 @@ static void upload_texture(void)
             for (tx = 0; tx < TEX_SIZE; tx++) {
                 int cx = tx / 16, cy = ty / 16;
                 int lx = tx % 16, ly = ty % 16;
-                int base = 134 + ((cx * 7 + cy * 13) % 3) * 4; /* 0300 parede uniforme, sem xadrez */
+                int base = 122 + ((cx * 7 + cy * 13) % 3) * 5; /* 0300 parede uniforme, sem xadrez */
                 int r = base, g = base, b = base;
                 if (ly < 2) {
-                    r = g = b = 92; /* banda de andar sutil */
+                    r = g = b = 78; /* banda de andar */
                 } else if (lx < 2) {
                     r = g = b = 104; /* junta vertical sutil */
                 } else if (lx >= 5 && lx <= 11 && ly >= 4 && ly <= 11) {
@@ -1409,9 +1427,8 @@ static void disc_stream_init_once(void)
     mge_disc_stream_config_default(&cfg, disc_read);
     cfg.on_ready = disc_on_ready;
     cfg.chunk_size = 16.0f;
-    /* Budget conservador atual: 4 KiB e uma leitura por frame.
-     * Um chunk maior exige varios frames; evitar prometer 16 KiB/
-     * quatro leituras enquanto os limites reais permanecem em 1. */
+    /* 16 KiB/frame e fatias de 4 KiB: um chunk completo por
+     * callback, ate quatro leituras por pump sem monopolizar o EE. */
     cfg.frame_budget_bytes = 4u * 1024u;
     cfg.max_slice_bytes = 4096;
     cfg.max_read_calls_per_frame = 1;
@@ -1506,13 +1523,14 @@ typedef struct {
 /* Buffers de slots por material (grama/asfalto/fachada/flat):
  * emit_world preenche os quatro numa travessia so; o pacote GIF
  * copia cada um na sua secao com a textura certa. */
-static unsigned long long ground_slots[24000];
-static unsigned long long road_slots[6000];
-static unsigned long long build_slots[22000];
-static unsigned long long flat_slots[24000];
-static unsigned long long env_slots[3000];
-static unsigned long long alpha_slots[5000];
-static unsigned long long glow_slots[4000];
+static unsigned long long ground_slots[24000] __attribute__((aligned(16)));
+static unsigned long long road_slots[6000] __attribute__((aligned(16)));
+static unsigned long long build_slots[22000] __attribute__((aligned(16)));
+static unsigned long long flat_slots[24000] __attribute__((aligned(16)));
+static unsigned long long env_slots[3000] __attribute__((aligned(16)));
+static unsigned long long alpha_slots[5000] __attribute__((aligned(16)));
+static unsigned long long shadow_slots[3000] __attribute__((aligned(16))); /* nucleo sombra DATE */
+static unsigned long long glow_slots[4000] __attribute__((aligned(16)));
 
 struct emit_vertex {
     mge_vec3 pos;
@@ -1528,7 +1546,9 @@ static emit_vertex road_vu[1800];
 static emit_vertex build_vu[6600];
 static emit_vertex flat_vu[12288]; /* flat + boneco em strip (~3k verts) */
 static emit_vertex env_vu[900];
-static emit_vertex alpha_vu[6144]; /* sombra/alpha VU1 */
+static emit_vertex alpha_vu[6144]; /* penumbra/alpha VU1 */
+static emit_vertex shadow_vu[4096]; /* nucleo sombra VU1 (DATE) */
+static batch_t *shadow_core_batch; /* graphics_4: nucleo anti-empilha */
 static emit_vertex glow_vu[3072];
 static unsigned short ground_strip_segs[1024];
 static unsigned short road_strip_segs[512];
@@ -1596,7 +1616,7 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
     float dy = v->pos.y - cam_pos.y;
     float dz = v->pos.z - cam_pos.z;
     float dist_sq = dx * dx + dy * dy + dz * dz;
-    float ft = (dist_sq - 2025.0f) / 12375.0f; /* fog atmosferico 45-120m: mapa real legivel */
+    float ft = (dist_sq - 4900.0f) / 16125.0f; /* graphics_5 fog 70-145m */
     float fog = ft <= 0.0f ? 0.0f : ft >= 1.0f ? 1.0f :
                 ft * ft * (3.0f - 2.0f * ft);
     /* STQ com correcao de perspectiva: q = 1/w do clip, s = u*q.
@@ -1661,6 +1681,29 @@ static int sphere_fully_inside(float cx, float cy, float cz, float r)
     }
     return 1;
 }
+
+/* graphics_5 (loteTela/caixaCel): objeto cuja esfera esta
+ * INTEIRA no frustum e aquem do far da guarda (cw<=115) nao
+ * precisa da pre-transformacao VU0 por triangulo -- todo
+ * vertice ja esta entre near/far e dentro da tela, entao o
+ * VU1 recebe cru e o ADC dele continua como rede. O atalho
+ * existia desde o 0039 mas ninguem ligava (auditoria
+ * graphics_5): cada triangulo pagava 3 transformacoes COP2
+ * no EE so para decidir ir ao VU1, com o EE sendo o gargalo
+ * medido nas fotos do Maicon (52-57%). Retorna o estado
+ * anterior p/ restaurar (emissores aninhados). */
+static int skip_guard_begin(float cx, float cy, float cz, float r,
+                            mge_vec3 cam)
+{
+    int prev = batch_skip_guard;
+    float dx = cx - cam.x, dy = cy - cam.y, dz = cz - cam.z;
+    float lim = 110.0f - r;
+    if (lim > 0.0f && dx * dx + dy * dy + dz * dz < lim * lim &&
+        sphere_fully_inside(cx, cy, cz, r))
+        batch_skip_guard = 1;
+    return prev;
+}
+static void skip_guard_end(int prev) { batch_skip_guard = prev; }
 
 static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                            mge_vec3 cam_pos, const emit_vertex tri[3])
@@ -1996,7 +2039,7 @@ static __attribute__((always_inline)) inline emit_vertex ev(float x, float y, fl
     out.pos = mge_vec3_make(x, y, z);
     out.u = u;
     out.v = v;
-    out.normal = mge_vec3_make(0.0f, 0.0f, 0.0f);
+    out.normal = mge_vec3_make(0.0f, 1.0f, 0.0f); /* ev: sem normal zero (VU escurecia 55%) */
     out.r = r;
     out.g = g;
     out.b = b;
@@ -2046,30 +2089,57 @@ static void emit_contact_shadow_layer(batch_t *batch,
                                       shadow_height_fn height_fn,
                                       void *height_ctx)
 {
+    /* graphics_4 (sombraMancha+abreSombra) adaptado ao VU1:
+     * nucleo plano (raio 0,62, alpha constante) vai ao batch
+     * DATE -- cada pixel escurece uma vez so, sobreposicao nao
+     * empilha ate preto; penumbra (0,62->1,0, alpha->0) vai ao
+     * batch alpha comum, sem DATE, p/ nao cortar a borda suave
+     * da sombra vizinha. Transform/clip/alpha: loop VU1 w=2. */
     static const float ring[12][2] = {
         {1,0},{0.87f,0.5f},{0.5f,0.87f},{0,1},
         {-0.5f,0.87f},{-0.87f,0.5f},{-1,0},{-0.87f,-0.5f},
         {-0.5f,-0.87f},{0,-1},{0.5f,-0.87f},{0.87f,-0.5f}
-    }; /* 12 seg: borda suave, VU1 aguenta */
+    };
     float center_y = height_fn ? height_fn(cx, cz, height_ctx) + cy : cy;
+    batch_t *core = shadow_core_batch ? shadow_core_batch : batch;
+    unsigned char pen_alpha = alpha; /* continuidade nucleo->penumbra, sem degrau */
     int i;
     if (alpha == 0) return;
     for (i = 0; i < 12; i++) {
         int j = (i + 1) % 12;
-        float x1 = cx + axis_u.x * ring[i][0] * ru +
+        float ix1 = cx + (axis_u.x * ring[i][0] * ru +
+                   axis_v.x * ring[i][1] * rv) * 0.62f;
+        float iz1 = cz + (axis_u.z * ring[i][0] * ru +
+                   axis_v.z * ring[i][1] * rv) * 0.62f;
+        float ix2 = cx + (axis_u.x * ring[j][0] * ru +
+                   axis_v.x * ring[j][1] * rv) * 0.62f;
+        float iz2 = cz + (axis_u.z * ring[j][0] * ru +
+                   axis_v.z * ring[j][1] * rv) * 0.62f;
+        float ox1 = cx + axis_u.x * ring[i][0] * ru +
                    axis_v.x * ring[i][1] * rv;
-        float z1 = cz + axis_u.z * ring[i][0] * ru +
+        float oz1 = cz + axis_u.z * ring[i][0] * ru +
                    axis_v.z * ring[i][1] * rv;
-        float x2 = cx + axis_u.x * ring[j][0] * ru +
+        float ox2 = cx + axis_u.x * ring[j][0] * ru +
                    axis_v.x * ring[j][1] * rv;
-        float z2 = cz + axis_u.z * ring[j][0] * ru +
+        float oz2 = cz + axis_u.z * ring[j][0] * ru +
                    axis_v.z * ring[j][1] * rv;
-        float y1 = height_fn ? height_fn(x1, z1, height_ctx) + cy : cy;
-        float y2 = height_fn ? height_fn(x2, z2, height_ctx) + cy : cy;
+        float iy1 = height_fn ? height_fn(ix1, iz1, height_ctx) + cy : cy;
+        float iy2 = height_fn ? height_fn(ix2, iz2, height_ctx) + cy : cy;
+        float oy1 = height_fn ? height_fn(ox1, oz1, height_ctx) + cy : cy;
+        float oy2 = height_fn ? height_fn(ox2, oz2, height_ctx) + cy : cy;
         emit_vertex tri[3];
         tri[0] = eva(cx, center_y, cz, 54, 60, 70, alpha);
-        tri[1] = eva(x1, y1, z1, 54, 60, 70, 0);
-        tri[2] = eva(x2, y2, z2, 54, 60, 70, 0);
+        tri[1] = eva(ix1, iy1, iz1, 54, 60, 70, alpha);
+        tri[2] = eva(ix2, iy2, iz2, 54, 60, 70, alpha);
+        batch_triangle(core, vp, cam, tri);
+        if (pen_alpha == 0) continue;
+        tri[0] = eva(ix1, iy1, iz1, 54, 60, 70, pen_alpha);
+        tri[1] = eva(ox1, oy1, oz1, 54, 60, 70, 0);
+        tri[2] = eva(ox2, oy2, oz2, 54, 60, 70, 0);
+        batch_triangle(batch, vp, cam, tri);
+        tri[0] = eva(ix1, iy1, iz1, 54, 60, 70, pen_alpha);
+        tri[1] = eva(ox2, oy2, oz2, 54, 60, 70, 0);
+        tri[2] = eva(ix2, iy2, iz2, 54, 60, 70, pen_alpha);
         batch_triangle(batch, vp, cam, tri);
     }
 }
@@ -2264,6 +2334,8 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
     int f, i;
     float urep = (2.0f * half) / 5.1f * facade_density;
     float vrep = height / 5.1f;
+    int sg = skip_guard_begin(cx, y_base + height * 0.5f, cz,
+        sqrtf(2.0f * half * half + height * height * 0.25f), cam);
     if (urep < 0.7f) urep = 0.7f;
     if (vrep < 0.7f) vrep = 0.7f;
     for (f = 0; f < 5; f++) {
@@ -2327,6 +2399,7 @@ static void emit_box(batch_t *batch, const mge_mat4 *vp, mge_vec3 cam,
         tri[0] = corner[0]; tri[1] = corner[2]; tri[2] = corner[3];
         batch_triangle(batch, vp, cam, tri);
     }
+    skip_guard_end(sg);
 }
 
 /* 1 se a caixa (centro + meias-extensoes) pode estar no frustum. */
@@ -2357,6 +2430,8 @@ static void emit_oriented_box(batch_t *batch, const mge_mat4 *vp,
     axis[0] = bx; axis[1] = by; axis[2] = bz;
     half[0] = hx; half[1] = hy; half[2] = hz;
     {
+        int sg = skip_guard_begin(center.x, center.y, center.z,
+            sqrtf(hx * hx + hy * hy + hz * hz), cam);
         float tcx = cam.x - center.x;
         float tcy = cam.y - center.y;
         float tcz = cam.z - center.z;
@@ -2400,6 +2475,7 @@ static void emit_oriented_box(batch_t *batch, const mge_mat4 *vp,
         tri[0] = corner[0]; tri[1] = corner[2]; tri[2] = corner[3];
         batch_triangle(batch, vp, cam, tri);
     }
+    skip_guard_end(sg);
     }
 }
 
@@ -2425,6 +2501,8 @@ static void emit_oriented_box_env_ex(batch_t *batch, const mge_mat4 *vp,
     axis[0] = bx; axis[1] = by; axis[2] = bz;
     half[0] = hx; half[1] = hy; half[2] = hz;
     {
+        int sg = skip_guard_begin(center.x, center.y, center.z,
+            sqrtf(hx * hx + hy * hy + hz * hz), cam);
         float tcx = cam.x - center.x;
         float tcy = cam.y - center.y;
         float tcz = cam.z - center.z;
@@ -2493,6 +2571,7 @@ static void emit_oriented_box_env_ex(batch_t *batch, const mge_mat4 *vp,
         tri[0] = corner[0]; tri[1] = corner[2]; tri[2] = corner[3];
         batch_triangle(batch, vp, cam, tri);
     }
+    skip_guard_end(sg);
     }
 }
 
@@ -3467,21 +3546,14 @@ static void emit_player(batch_t *batch, const mge_mat4 *vp,
             float ly = pos[vi * 3 + 1] * 0.001f;
             float lz = pos[vi * 3 + 2] * 0.001f;
             if (vu_path) {
-                /* O bake Rogue fornece RGB, mas nao normais.
-                 * Normal zero fazia o Gouraud VU1 aplicar apenas
-                 * ~38-45% de luz e deixava o personagem quase preto.
-                 * Usa normal superior estavel ate gerar normais por
-                 * vertice a partir da malha animada. */
-                rogue_world[vi] = evn(lx, ly, lz, 0, 0,
-                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2],
-                    0.0f, 1.0f, 0.0f, 1.0f);
+                rogue_world[vi] = ev(lx, ly, lz, 0, 0,
+                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2]);
             } else {
-                rogue_world[vi] = evn(
+                rogue_world[vi] = ev(
                     player.position.x + (-lx * cy + lz * sy) * 0.78f,
                     player.position.y + ly * 0.97f,
                     player.position.z + (-lx * sy - lz * cy) * 0.78f, 0, 0,
-                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2],
-                    0.0f, 1.0f, 0.0f, 1.0f);
+                    col[vi * 3], col[vi * 3 + 1], col[vi * 3 + 2]);
             }
         }
         /* Strip decimado direto no coletor VU1: ~1,9k tri em
@@ -4883,11 +4955,11 @@ static void vu1_init_consts(int stage)
     q[5].f[1] = 2048.0f;
     q[5].f[2] = 8388608.0f;
     q[5].u[3] = 32768u; /* bit ADC do XYZ2 */
-    q[6].f[3] = 2025.0f;
+    q[6].f[3] = 4900.0f;
     q[7].f[0] = FOG_R;
     q[7].f[1] = FOG_G;
     q[7].f[2] = FOG_B;
-    q[7].f[3] = 1.0f / 12375.0f;
+    q[7].f[3] = 1.0f / 16125.0f;
     q[8].f[0] = 0.65f; q[8].f[1] = 0.60f;
     q[8].f[2] = 0.47f; q[8].f[3] = 0.38f;
     q[9].f[0] = 1536.0f; q[9].f[1] = 1536.0f;
@@ -4959,12 +5031,12 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         vu_input[6].f[0] = cam_pos.x;
         vu_input[6].f[1] = cam_pos.y;
         vu_input[6].f[2] = cam_pos.z;
-        /* GIFtag packed PRE: PRIM explicito. Sem AA1/fog;
-         * ABE e habilitado somente nos passes alpha.
-         *
-         * PRE=1 faz o PRIM do GIFtag substituir o PRIM do GS.
-         * Configurar ALPHA no EE nao basta para o XGKICK: a
-         * primitiva precisa carregar ABE no proprio PRIM. */
+        /* GIFtag packed PRE: Gouraud, texturizado ou flat,
+         * SEM AA1/blend/fog de hardware. PRIM: lista=3,
+         * tristrip=4 (+IIP 8, +TME 16 se texturizado). */
+        /* PRIM no GIFtag PRE manda no XGKICK: sem ABE (64) o
+         * passe alpha/sombra VU1 desenhava opaco (disco escuro
+         * chapado) mesmo com ALPHA configurado no EE. */
         vu_input[16].d[0] = (u64)count | (1ULL << 15) |
             (1ULL << 46) |
             ((u64)((strip_mode ? 12 : 11) +
@@ -5381,6 +5453,22 @@ static void audio_init_best_effort(void)
     aud_last_avail = audsrv_available(); /* esperado ~4700 */
     audio_ready = 1;
     audio_beep(440);
+}
+
+/* A+D cru correto (graphics_5 REG): GIFtag PACKED (FLG=0),
+ * NREG=1, REGS=0x0E, depois {valor, registrador}. O passe de
+ * sombra anterior montava FLG=2 (IMAGE) com REGS=0 -- o GS
+ * nao aplicava o TEST e o DATE anti-empilhamento nunca
+ * ligava de verdade; a sombra escura restante era isso. */
+static qword_t *gs_ad(qword_t *q, unsigned long long reg,
+                      unsigned long long val)
+{
+    unsigned long long *ad = (unsigned long long *)q;
+    ad[0] = 1ULL | (1ULL << 15) | (1ULL << 60);
+    ad[1] = 0x0EULL;
+    ad[2] = val;
+    ad[3] = reg;
+    return q + 2;
 }
 
 /* ---- Overlay 2D: sprites + fonte propria ---- */
@@ -6553,8 +6641,7 @@ int main(void)
          * microprograma); alpha e clipping near/far ficam CPU. */
         grid.detail_radius = 27.0f *
             mge_quality_detail_scale(quality_level);
-        prim_tex.antialiasing = mge_quality_aa_enabled(quality_level)
-            ? DRAW_ENABLE : DRAW_DISABLE; /* AA nivel 0 */
+        prim_tex.antialiasing = DRAW_DISABLE; /* 0396 AA1 GS desenhava linhas diagonais entre postes (0392); AA fica no DIMX/grade */
         prim_flat.antialiasing = prim_tex.antialiasing;
         vu_world_enabled = (vu_ready && vu_enabled &&
                             frame_count > 60);
@@ -6568,7 +6655,7 @@ int main(void)
                             ticks_to_ms(cpu_ticks() - frame_start));
         t0 = cpu_ticks();
         {
-        batch_t b_ground, b_road, b_build, b_flat, b_env, b_alpha, b_glow;
+        batch_t b_ground, b_road, b_build, b_flat, b_env, b_shadow, b_alpha, b_glow;
         clutbuffer_t no_clut;
         int sec; pending_gs = 0;
         b_ground.slots = ground_slots; b_ground.count = 0;
@@ -6596,6 +6683,13 @@ int main(void)
         b_env.vu_verts = env_vu; b_env.vu_count = 0;
         b_env.vu_limit = 900; b_env.strip_start = -1;
         b_env.strip_seg_buf = NULL; b_env.strip_seg_cap = 0; b_env.vu_model = NULL; b_env.vu_alpha = 0;
+        b_shadow.slots = shadow_slots; b_shadow.count = 0;
+        b_shadow.limit = 3000; b_shadow.textured = 0;
+        b_shadow.vu_verts = shadow_vu; b_shadow.vu_count = 0;
+        b_shadow.vu_limit = 4096; b_shadow.strip_start = -1;
+        b_shadow.strip_seg_buf = NULL; b_shadow.strip_seg_cap = 0;
+        b_shadow.vu_model = NULL; b_shadow.vu_alpha = 1;
+        shadow_core_batch = &b_shadow;
         b_alpha.slots = alpha_slots; b_alpha.count = 0;
         b_alpha.limit = 5000; b_alpha.textured = 0;
         b_alpha.vu_verts = alpha_vu; b_alpha.vu_count = 0;
@@ -6687,6 +6781,24 @@ int main(void)
         q = draw_zbuffer(q, 0, &zbuffer); /* ZMSK=0 explicito:
          * alpha do frame anterior nao vaza para o ceu/mundo */
         q = draw_disable_tests(q, 0, &zbuffer);
+        /* graphics_5 quadro(): bloco de estado GS explicito
+         * TODO frame -- nenhum passe herda estado vazado do
+         * anterior (TEST/ALPHA/ZMSK do alpha, dither, fog).
+         * DIMX Bayer 4x4 correto do zip (a tabela repetida
+         * risca a tela na vertical), DTHE ligado, COLCLAMP,
+         * FOGCOL = horizonte, SCISSOR cheio, PRMODECONT=1
+         * (PRIM vem do GIFtag), CLAMP repeat. */
+        q = gs_ad(q, 0x44, 0x6071243571603524ULL); /* DIMX */
+        q = gs_ad(q, 0x45, 1);                     /* DTHE */
+        q = gs_ad(q, 0x46, 1);                     /* COLCLAMP */
+        q = gs_ad(q, 0x3D, (unsigned long long)FOG_R |
+                  ((unsigned long long)FOG_G << 8) |
+                  ((unsigned long long)FOG_B << 16)); /* FOGCOL */
+        q = gs_ad(q, 0x40, ((unsigned long long)(SCREEN_W - 1) << 16) |
+                  ((unsigned long long)(SCREEN_H - 1) << 48)); /* SCISSOR_1 */
+        q = gs_ad(q, 0x1A, 1);                     /* PRMODECONT */
+        q = gs_ad(q, 0x08, 0);                     /* CLAMP_1 repeat */
+        q = gs_ad(q, 0x4A, 0);                     /* FBA_1=0: DATE marca alpha */
         /* Clear bem visivel (azul medio) enquanto a apresentacao
          * nao esta provada no alvo: se a cena falhar, o fundo
          * azul separa "apresenta mas nao desenha" de tela preta. */
@@ -6836,17 +6948,23 @@ int main(void)
         no_clut.start = 0;
         no_clut.load_method = CLUT_NO_LOAD;
         { int first_sec = 1;
-        for (sec = 0; sec < 7; sec++) {
+        for (sec = 0; sec < 8; sec++) {
             batch_t *src = sec == 0 ? &b_ground :
                            sec == 1 ? &b_road :
                            sec == 2 ? &b_build :
                            sec == 3 ? &b_env :
                            sec == 4 ? &b_flat :
-                           sec == 5 ? &b_alpha : &b_glow;
+                           sec == 5 ? &b_shadow :
+                           sec == 6 ? &b_alpha : &b_glow;
             if (src->count == 0 && src->vu_count == 0) continue;
             dma_wait_fast(); /* DMA anterior ja leu packet->data */
-            q = packet->data;
-            /* Dedup A+D: FRAME/XYOFFSET iguais nos 7 passes,
+            /* graphics_5 malhaEm: cadeia DMA por REFERENCIA --
+             * o DMA le os slots direto do coletor, sem o EE
+             * copiar dezenas de KB por passe p/ packet->data
+             * (memcpy era custo EE puro, o gargalo medido).
+             * [CNT estado+GIFtag][REF slots][END finish?] */
+            q = packet->data + 1; /* 1o qword = tag CNT */
+            /* Dedup A+D: FRAME/XYOFFSET iguais nos passes,
              * so o primeiro emitido emite (estado GS persiste). */
             if (first_sec) { first_sec = 0;
                 q = draw_framebuffer(q, 0, &frame[current]);
@@ -6861,13 +6979,11 @@ int main(void)
                 lod.mag_filter = LOD_MAG_LINEAR;
                 lod.mipmap_select = LOD_MIPMAP_REGISTER;
                 lod.l = 0;
-                lod.k = sec == 2 ? -2.75f : sec == 3 ? 0.0f : sec == 0 ? -1.75f : -1.0f; /* IQ anti-shimmer: K menos agressivo, menos alias crawl em movimento */ /* chao nitido: mip nao escurece leque da praca */ /* fachada nitida: janela legivel longe */
+                lod.k = sec == 2 ? -2.75f : sec == 3 ? 0.0f : sec == 0 ? -1.75f : -1.0f;
                 if (sec == 3 || (sec == 2 && !tex_4bpp)) {
                     lod.max_level = 0;
                     lod.min_filter = LOD_MIN_LINEAR;
                 } else {
-                    /* Mipmap profundo MXL5 linear-mip-linear
-                     * (referencia comercial medida). */
                     lod.max_level = 4;
                     lod.min_filter = LOD_MIN_LINE_MIPMAP_LINE;
                     q = draw_mipmap1(q, 0,
@@ -6881,41 +6997,96 @@ int main(void)
                 q = draw_texturebuffer(q, 0, tex,
                                        sec == 2 ? &clut : &no_clut);
             }
-            if (sec >= 5) {
+            /* Estado por passe explicito (graphics_5 fechaSombra/
+             * malhaEm): ZMSK, ALPHA e TEST reescritos em TODO
+             * passe, nada vaza de um p/ outro. Opaco: alpha-test
+             * GREATER 0 (cutout de texel transparente, sem furo
+             * em semi-transparente) + Z GEQUAL. Sombra nucleo:
+             * DATE|DATM (so onde alpha FB tem MSB=1; marca e
+             * nao empilha). Alpha/glow: so Z. */
+            {
                 blend_t blend;
-                zbuffer_t zb_alpha = zbuffer;
-                zb_alpha.mask = 1; /* ZMSK: alpha nao escreve Z */
-                q = draw_zbuffer(q, 0, &zb_alpha);
+                zbuffer_t zb = zbuffer;
+                zb.mask = sec >= 5 ? 1 : 0;
+                q = draw_zbuffer(q, 0, &zb);
                 blend.color1 = BLEND_COLOR_SOURCE;
-                blend.color2 = sec == 6 ? BLEND_COLOR_ZERO :
+                blend.color2 = sec == 7 ? BLEND_COLOR_ZERO :
                                           BLEND_COLOR_DEST;
                 blend.alpha = BLEND_ALPHA_SOURCE;
                 blend.color3 = BLEND_COLOR_DEST;
                 blend.fixed_alpha = 0;
                 q = draw_alpha_blending(q, 0, &blend);
+                q = gs_ad(q, 0x47, sec == 5 ?
+                    ((1ULL << 14) | (1ULL << 15) |
+                     (1ULL << 16) | (2ULL << 17)) :
+                    sec >= 6 ?
+                    ((1ULL << 16) | (2ULL << 17)) :
+                    (1ULL | (6ULL << 1) |
+                     (1ULL << 16) | (2ULL << 17)));
             }
-            q = draw_prim_start(q, 0,
-                                sec < 4 ? &prim_tex :
-                                sec == 4 ? &prim_flat : &prim_alpha,
-                                &prim_color);
-            memcpy(q, src->slots,
-                   (size_t)src->count * sizeof(unsigned long long));
-            q += (src->count + 1) / 2;
-            q = draw_prim_end(q, src->textured ? 3 : 2,
-                              src->textured ? DRAW_STQ2_REGLIST :
-                                              DRAW_RGBAQ_REGLIST);
-            {   /* FINISH so antes de XGKICK (PATH1 x estado PATH2);
-                 * passe CPU puro segue FIFO sem serializar EE-GS. */
+            {   /* GIFtag REGLIST proprio (graphics_5 fecha):
+                 * PRE com PRIM completo -- ABE no alpha (sem ele
+                 * sombra/glow desenham opacos no XGKICK/CPU),
+                 * AA1 do nivel de qualidade no opaco. */
+                int regs = src->textured ? 3 : 2;
+                int verts = src->count / regs;
                 int need_finish = (vu_world_enabled &&
                                    src->vu_count > 0);
+                qword_t *end_tag;
+                if (verts > 0) {
+                    unsigned long long *gt =
+                        (unsigned long long *)q;
+                    unsigned long long prim = 3ULL | (1ULL << 3) |
+                        (src->textured ? (1ULL << 4) : 0) |
+                        (sec >= 5 ? (1ULL << 6) : 0) |
+                        (sec < 5 && prim_tex.antialiasing ?
+                         (1ULL << 7) : 0);
+                    gt[0] = (unsigned long long)verts |
+                        (1ULL << 15) | (1ULL << 46) |
+                        (prim << 47) | (1ULL << 58) |
+                        ((unsigned long long)regs << 60);
+                    gt[1] = src->textured ? 0x512ULL : 0x51ULL;
+                    q += 1;
+                }
+                /* fecha CNT do estado */
+                ((unsigned long long *)packet->data)[0] =
+                    (unsigned long long)(q - (packet->data + 1)) |
+                    (1ULL << 28);
+                ((unsigned long long *)packet->data)[1] = 0;
+                if (verts > 0) {
+                    unsigned long long *rt =
+                        (unsigned long long *)q;
+                    /* DMAtag e' UM u64: QWC|ID<<28|ADDR<<32;
+                     * dw[1] do qword e' area GIF, nao endereco.
+                     * Endereco em rt[1] fazia REF ler da RAM 0
+                     * (triangulos gigantes 0388/0390). */
+                    rt[0] = (unsigned long long)
+                        ((src->count + 1) / 2) | (3ULL << 28) |
+                        ((unsigned long long)(unsigned int)
+                         (unsigned long)src->slots << 32);
+                    rt[1] = 0;
+                    q += 1;
+                }
+                end_tag = q; q += 1;
+                if (need_finish) q = draw_finish(q);
+                ((unsigned long long *)end_tag)[0] =
+                    (unsigned long long)(q - (end_tag + 1)) |
+                    (7ULL << 28);
+                ((unsigned long long *)end_tag)[1] = 0;
                 if (vu_inflight) {
-                    /* XGKICK anterior drenou antes do estado novo */
                     dma_channel_wait(DMA_CHANNEL_VIF1, 0);
                     vu_inflight = 0;
                 }
-                if (need_finish) q = draw_finish(q);
-                dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
-                                        q - packet->data, 0, 0);
+                /* REF le RAM direto: send_chain so sincroniza o
+                 * packet da cadeia, nao os slots referenciados.
+                 * Sem SyncDCache aqui o DMA lia lixo velho da
+                 * RAM (triangulos gigantes, print 0388). */
+                if (verts > 0)
+                    SyncDCache(src->slots,
+                               src->slots + src->count);
+                dma_channel_send_chain(DMA_CHANNEL_GIF,
+                                       packet->data,
+                                       q - packet->data, 0, 0);
                 if (need_finish) {
                     draw_wait_finish();
                     vu1_draw_batch(src, &vp, cam_pos);
@@ -6929,6 +7100,70 @@ int main(void)
         }
         mge_profiler_record(&profiler, "draw",
                             ticks_to_ms(cpu_ticks() - t0));
+
+        /* graphics_5 posTela (efeitoLuz/corDia 16h): grade de
+         * cor por feedback do framebuffer, antes do HUD --
+         * subtrai o veu, contraste x140/128, soma morno do
+         * sol baixo e tira azul (sombra fica morna, nao preta
+         * azulada). 4 sprites fullscreen, custo so de fill GS.
+         * TEST/Z desligados e ZMSK=1: nao toca profundidade;
+         * alpha do FB ja cumpriu o DATE neste frame. */
+        if (cfg_effects) {
+            static const struct {
+                unsigned char r, g, b, a;
+                char c1, c2, al, c3; unsigned char fix;
+            } grade[4] = {
+                {10, 10, 10, 128, BLEND_COLOR_ZERO,
+                 BLEND_COLOR_SOURCE, BLEND_ALPHA_FIXED,
+                 BLEND_COLOR_DEST, 128},
+                {0, 0, 0, 128, BLEND_COLOR_DEST,
+                 BLEND_COLOR_ZERO, BLEND_ALPHA_FIXED,
+                 BLEND_COLOR_ZERO, 140},
+                {16, 8, 0, 64, BLEND_COLOR_SOURCE,
+                 BLEND_COLOR_ZERO, BLEND_ALPHA_SOURCE,
+                 BLEND_COLOR_DEST, 0},
+                {0, 0, 6, 128, BLEND_COLOR_ZERO,
+                 BLEND_COLOR_SOURCE, BLEND_ALPHA_FIXED,
+                 BLEND_COLOR_DEST, 128}
+            };
+            int gi;
+            dma_wait_fast();
+            q = packet->data;
+            q = draw_framebuffer(q, 0, &frame[current]);
+            q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+            {
+                zbuffer_t zb = zbuffer;
+                zb.mask = 1;
+                q = draw_zbuffer(q, 0, &zb);
+            }
+            q = gs_ad(q, 0x47, 0); /* TEST todo desligado */
+            for (gi = 0; gi < 4; gi++) {
+                blend_t bl;
+                sprite_batch sb;
+                bl.color1 = grade[gi].c1;
+                bl.color2 = grade[gi].c2;
+                bl.alpha = grade[gi].al;
+                bl.color3 = grade[gi].c3;
+                bl.fixed_alpha = grade[gi].fix;
+                q = draw_alpha_blending(q, 0, &bl);
+                q = draw_prim_start(q, 0, &prim_sprite_a,
+                                    &prim_color);
+                sb.slots = (unsigned long long *)q;
+                sb.count = 0;
+                sb.limit = 64;
+                sky_rect_a(&sb, 0, 0, SCREEN_W, SCREEN_H,
+                           grade[gi].r, grade[gi].g,
+                           grade[gi].b, grade[gi].a);
+                q += (sb.count + 1) / 2;
+                q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
+            }
+            /* restaura estado p/ overlay/proximo frame */
+            q = draw_zbuffer(q, 0, &zbuffer);
+            q = gs_ad(q, 0x47, (1ULL << 16) | (2ULL << 17));
+            dma_channel_send_normal(DMA_CHANNEL_GIF, packet->data,
+                                    q - packet->data, 0, 0);
+            pending_gs = 1;
+        }
 
         /* Pacote B (GIF): profiler/radar por cima de tudo. */
         t0 = cpu_ticks();

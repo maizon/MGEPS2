@@ -355,7 +355,7 @@ static void rm_bush(batch_t *b, batch_t *b_alpha, const mge_mat4 *vp,
     float dist2 = ddx * ddx + ddz * ddz;
     float t;
     unsigned char r, g, bl;
-    if (dist2 > 38.0f * 38.0f || dist2 < 6.5f * 6.5f) return; /* sem arbusto gigante na camera */
+    if (dist2 > 38.0f * 38.0f || dist2 < 9.0f * 9.0f) return; /* sem arbusto gigante na camera */
     if (b_alpha != NULL && cfg_shadows)
         emit_contact_shadow_ex(b_alpha, vp, cam, x, 0.035f, z,
                                mge_vec3_make(1, 0, 0),
@@ -367,14 +367,14 @@ static void rm_bush(batch_t *b, batch_t *b_alpha, const mge_mat4 *vp,
     r = (unsigned char)(52 + t * 40);
     g = (unsigned char)(98 + t * 44);
     bl = (unsigned char)(44 + t * 22);
-    rm_blob_lod(b, vp, cam, x, y + 0.55f * s, z, 0.64f * s, 0.48f * s,
+    rm_blob_lod(b, vp, cam, x, y + 0.42f * s, z, 0.50f * s, 0.38f * s,
             r, g, bl, seed, dist2 < 20.0f * 20.0f);
     if (dist2 < 18.0f * 18.0f) {
         float ox = (hash01((int)seed, 1, 8) - 0.5f) * 0.9f * s;
         float oz = (hash01((int)seed, 2, 8) - 0.5f) * 0.9f * s;
         int florido = hash01((int)seed, 9, 3) < 0.25f;
-        rm_blob(b, vp, cam, x + ox, y + 0.78f * s, z + oz,
-                0.42f * s, 0.36f * s,
+        rm_blob(b, vp, cam, x + ox, y + 0.62f * s, z + oz,
+                0.34f * s, 0.30f * s,
                 florido ? (unsigned char)196 : r,
                 florido ? (unsigned char)118 : g,
                 florido ? (unsigned char)148 : bl, seed + 17);
@@ -553,42 +553,42 @@ static void rm_fine_init(void)
             float d = sqrtf(dp2);
             float k = d < 18.0f ? 0.0f :
                       d > 38.0f ? 1.0f : (d - 18.0f) / 20.0f;
-            float gr = 168 + n1 * 10 + n2 * 4; /* 0364 grama clara = tom aprovado, sem mancha */
-            float gg = 176 + n1 * 8 + n2 * 4;
-            float gb = 122 + n1 * 6;
-            float ur = 172 + n1 * 10 + n2 * 5;
-            float ug = 164 + n1 * 8 + n2 * 5;
-            float ub = 126 + n1 * 6 + n2 * 4;
+            float gr = 96 + n1 * 26 + n2 * 10; /* 0396 grama rica, sem bege lavado */
+            float gg = 138 + n1 * 24 + n2 * 10;
+            float gb = 66 + n1 * 16 + n2 * 6;
+            float ur = 152 + n1 * 18 + n2 * 8;
+            float ug = 138 + n1 * 16 + n2 * 8;
+            float ub = 102 + n1 * 14 + n2 * 6;
             k = k * k * (3.0f - 2.0f * k);
             fr = gr + (ur - gr) * k;
             fg = gg + (ug - gg) * k;
             fb = gb + (ub - gb) * k;
             if (park) {
                 float pk = (0.14f + n1 * 0.08f) * (1.0f - k * 0.5f); /* parque sem retalho escuro */
-                fr += (158 - fr) * pk;
-                fg += (172 - fg) * pk;
-                fb += (116 - fb) * pk;
+                fr += (88 - fr) * pk;
+                fg += (132 - fg) * pk;
+                fb += (62 - fb) * pk;
             }
         } else if (dp2 < 95.0f * 95.0f) {
             /* nucleo urbano: terra seca/pavimento, nao gramado */
             float green = n1 > 0.78f ? (n1 - 0.78f) * 3.0f : 0.0f;
-            fr = 172 + n1 * 10 + n2 * 5;
-            fg = 164 + n1 * 8 + n2 * 5;
-            fb = 124 + n1 * 6 + n2 * 4;
-            fr += (150 - fr) * green;
-            fg += (172 - fg) * green;
-            fb += (112 - fb) * green;
+            fr = 152 + n1 * 18 + n2 * 8;
+            fg = 138 + n1 * 16 + n2 * 8;
+            fb = 102 + n1 * 14 + n2 * 6;
+            fr += (96 - fr) * green;
+            fg += (138 - fg) * green;
+            fb += (68 - fb) * green;
             if (park) { /* poligono OSM gigante: verde so como mancha */
                 float pk = 0.14f + n1 * 0.08f; /* 0361 parque claro, sem mancha */
-                fr += (152 - fr) * pk;
-                fg += (170 - fg) * pk;
-                fb += (114 - fb) * pk;
+                fr += (92 - fr) * pk;
+                fg += (134 - fg) * pk;
+                fb += (64 - fb) * pk;
             }
         } else {
             /* caatinga: oliva seco com terra aparecendo */
-            fr = 150 + n1 * 18 + n2 * 8;
-            fg = 162 + n1 * 12 + n2 * 6;
-            fb = 108 + n1 * 12;
+            fr = 126 + n1 * 26 + n2 * 10;
+            fg = 136 + n1 * 22 + n2 * 8;
+            fb = 80 + n1 * 18;
             if (n2 > 0.75f) { fr += 10; fg += 4; }
         }
         if (slope > 0.9f) { /* encosta: rocha/cascalho */
@@ -601,9 +601,9 @@ static void rm_fine_init(void)
             /* calcada assada na margem da rua (leitura urbana) */
             float k = margin < 0.4f ? 1.0f :
                       1.0f - (margin - 0.4f) / 2.2f;
-            float sr = margin < 0.35f ? 150 : 204;
-            float sg = margin < 0.35f ? 144 : 196;
-            float sb = margin < 0.35f ? 132 : 178;
+            float sr = margin < 0.35f ? 132 : 182;
+            float sg = margin < 0.35f ? 128 : 176;
+            float sb = margin < 0.35f ? 116 : 160;
             fr += (sr - fr) * k; fg += (sg - fg) * k;
             fb += (sb - fb) * k;
         }
@@ -985,9 +985,9 @@ static void emit_real_map(batch_t *b_ground, batch_t *b_road,
 {
     /* paleta dessaturada/variada; distrito aplica tint por cima */
     static const unsigned char palette[8][3] = {
-        {206, 196, 178}, {196, 180, 158}, {168, 186, 196},
-        {196, 192, 182}, {192, 180, 166}, {202, 190, 168},
-        {170, 192, 172}, {202, 176, 166}
+        {198, 178, 150}, {186, 158, 128}, {150, 172, 188},
+        {188, 182, 168}, {182, 164, 142}, {196, 176, 146},
+        {154, 180, 156}, {198, 164, 146}
     }; /* 0230 paleta saturada */
     int i, k;
     int road_mode = -1, build_mode = -1, ground_mode = -1;
