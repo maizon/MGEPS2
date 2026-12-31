@@ -1409,8 +1409,9 @@ static void disc_stream_init_once(void)
     mge_disc_stream_config_default(&cfg, disc_read);
     cfg.on_ready = disc_on_ready;
     cfg.chunk_size = 16.0f;
-    /* 16 KiB/frame e fatias de 4 KiB: um chunk completo por
-     * callback, ate quatro leituras por pump sem monopolizar o EE. */
+    /* Budget conservador atual: 4 KiB e uma leitura por frame.
+     * Um chunk maior exige varios frames; evitar prometer 16 KiB/
+     * quatro leituras enquanto os limites reais permanecem em 1. */
     cfg.frame_budget_bytes = 4u * 1024u;
     cfg.max_slice_bytes = 4096;
     cfg.max_read_calls_per_frame = 1;
@@ -4951,13 +4952,17 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         vu_input[6].f[0] = cam_pos.x;
         vu_input[6].f[1] = cam_pos.y;
         vu_input[6].f[2] = cam_pos.z;
-        /* GIFtag packed PRE: Gouraud, texturizado ou flat,
-         * SEM AA1/blend/fog de hardware. PRIM: lista=3,
-         * tristrip=4 (+IIP 8, +TME 16 se texturizado). */
+        /* GIFtag packed PRE: PRIM explicito. Sem AA1/fog;
+         * ABE e habilitado somente nos passes alpha.
+         *
+         * PRE=1 faz o PRIM do GIFtag substituir o PRIM do GS.
+         * Configurar ALPHA no EE nao basta para o XGKICK: a
+         * primitiva precisa carregar ABE no proprio PRIM. */
         vu_input[16].d[0] = (u64)count | (1ULL << 15) |
             (1ULL << 46) |
             ((u64)((strip_mode ? 12 : 11) +
-                   (batch->textured ? 16 : 0)) << 47) | (3ULL << 60);
+                   (batch->textured ? 16 : 0) +
+                   (batch->vu_alpha ? 64 : 0)) << 47) | (3ULL << 60);
         /* Matriz modelo (skinning/transform no VU1): qwords
          * 17..20 colunas, 21 flags (x=1 aplica). So na regiao
          * strip com vu_model; resto identidade. */
