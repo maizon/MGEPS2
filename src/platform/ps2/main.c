@@ -571,26 +571,28 @@ static void upload_texture(void)
                     n = (int)((h >> 16) & 31) - 16;
                     coarse = (int)((hc >> 16) & 15) - 8;
                     if (kind == 0) {
-                        /* Asfalto 128: grao, agregado claro/escuro,
-                         * mancha de oleo, remendo, trinca e junta. */
-                        int v = 148 + n + coarse;
+                        /* Asfalto urbano: cinza neutro mais escuro,
+                         * granulado fino e variacao discreta. Evita
+                         * pontos creme que pareciam riscos bege no piso. */
+                        int v = 126 + n + coarse;
                         int dxo = tx - 42, dyo = (ty - 90) * 2;
-                        if (dxo * dxo + dyo * dyo < 520) v -= 18;
+                        if (dxo * dxo + dyo * dyo < 520) v -= 14;
                         if (tx >= 74 && tx < 112 && ty >= 14 && ty < 46) {
-                            v -= 9;
+                            v -= 7;
                             if (tx == 74 || tx == 111 ||
-                                ty == 14 || ty == 45) v -= 26;
+                                ty == 14 || ty == 45) v -= 18;
                         }
-                        if (((h >> 24) & 63) == 0) v += 52; /* pedra */
-                        if (((h >> 24) & 63) == 32) v -= 24;
+                        if (((h >> 24) & 63) == 0) v += 22; /* agregado */
+                        if (((h >> 24) & 63) == 32) v -= 18;
                         {
                             int crack_x = 18 + ty / 3 + ((ty / 9) % 5);
                             if (tx == crack_x || tx == crack_x + 1)
-                                v -= 22;
+                                v -= 16;
                         }
-                        if (tx % 64 == 0 || ty % 64 == 0) v -= 18;
-                        if (v < 104) v = 104; /* piso luminancia rua clara */
-                        r = v - 4; g = v; b = v + 8;
+                        if (tx % 64 == 0 || ty % 64 == 0) v -= 12;
+                        if (v < 88) v = 88;
+                        if (v > 166) v = 166;
+                        r = v - 2; g = v; b = v + 2;
                     } else {
                         /* Calcada/grama 128: placas 32px com bevel
                          * (borda clara/escura), junta, sujeira e
@@ -2803,17 +2805,20 @@ static void emit_quad(batch_t *batch, const mge_mat4 *vp,
                       unsigned char g, unsigned char b)
 {
     emit_vertex tri[3];
-    float urep = (x1 - x0) / 4.0f, vrep = (z1 - z0) / 4.0f;
-    /* Contrato code128: ev()=sem shade no CPU, mas VU1 sombreia
-     * sempre (normal zero+AO0 = preto no meio-fio). Quad chao
-     * usa evn normal+y AO1: CPU e VU1 mesma luz. */
-    tri[0] = evn(x0, y, z0, 0, 0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
-    tri[1] = evn(x1, y, z0, urep, 0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
-    tri[2] = evn(x1, y, z1, urep, vrep, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    /* UV ancorado no mundo: chunks vizinhos compartilham a mesma
+     * fase da textura. Reiniciar em 0 por quad criava emendas
+     * visiveis no asfalto e nas calcadas a cada limite de chunk. */
+    float u0 = x0 / 4.0f, u1 = x1 / 4.0f;
+    float v0 = z0 / 4.0f, v1 = z1 / 4.0f;
+    /* Contrato code128: quad de piso usa normal+y e AO1 para
+     * manter a mesma iluminacao no caminho CPU e VU1. */
+    tri[0] = evn(x0, y, z0, u0, v0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[1] = evn(x1, y, z0, u1, v0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[2] = evn(x1, y, z1, u1, v1, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
     batch_triangle(batch, vp, cam, tri);
-    tri[0] = evn(x0, y, z0, 0, 0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
-    tri[1] = evn(x1, y, z1, urep, vrep, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
-    tri[2] = evn(x0, y, z1, 0, vrep, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[0] = evn(x0, y, z0, u0, v0, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[1] = evn(x1, y, z1, u1, v1, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
+    tri[2] = evn(x0, y, z1, u0, v1, r, g, b, 0.0f, 1.0f, 0.0f, 1.0f);
     batch_triangle(batch, vp, cam, tri);
 }
 
@@ -2894,41 +2899,16 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                               176, 164, 146);
                 }
                 /* Ruas de 6 m centradas nas bordas do chunk. */
+                /* As duas faixas de asfalto usam cor neutra; as
+                 * calcadas ficam no material ground, fora da pista.
+                 * Nao desenhar tiras bege nem tracejado amarelo aqui:
+                 * eram a origem das linhas sobre o asfalto. */
                 emit_quad(batch_road, vp, cam_pos, ox - 3.0f, oz,
                           ox + 3.0f, oz + CHUNK_SIZE, 0.08f,
-                          158, 160, 168);
+                          150, 150, 152);
                 emit_quad(batch_road, vp, cam_pos, ox, oz - 3.0f,
                           ox + CHUNK_SIZE, oz + 3.0f, 0.08f,
-                          158, 160, 168);
-                if (lod == MGE_LOD_DETAIL &&
-                    (ox + 8.0f - cam_pos.x) * (ox + 8.0f - cam_pos.x) +
-                    (oz + 8.0f - cam_pos.z) * (oz + 8.0f - cam_pos.z) <
-                    42.0f * 42.0f) {
-                    /* Meio-fio: tiras claras delimitando a rua. */
-                    emit_quad(batch_flat, vp, cam_pos, ox - 3.35f, oz,
-                              ox - 3.0f, oz + CHUNK_SIZE, 0.11f,
-                              196, 186, 166);
-                    emit_quad(batch_flat, vp, cam_pos, ox + 3.0f, oz,
-                              ox + 3.35f, oz + CHUNK_SIZE, 0.11f,
-                              186, 176, 158);
-                    emit_quad(batch_flat, vp, cam_pos, ox, oz - 3.35f,
-                              ox + CHUNK_SIZE, oz - 3.0f, 0.11f,
-                              196, 186, 166);
-                    emit_quad(batch_flat, vp, cam_pos, ox, oz + 3.0f,
-                              ox + CHUNK_SIZE, oz + 3.35f, 0.11f,
-                              186, 176, 158);
-                }
-                /* Faixas centrais tracejadas (so detalhe: longe
-                 * ninguem ve e custava 8 quads por chunk). */
-                for (d = 0; d < (lod == MGE_LOD_DETAIL ? 4 : 0); d++) {
-                    float a = d * 4.0f + 0.7f;
-                    emit_quad_alpha(batch_alpha, vp, cam_pos,
-                              ox - 0.18f, oz + a, ox + 0.18f,
-                              oz + a + 1.6f, 0.10f, 235, 220, 150, 128);
-                    emit_quad_alpha(batch_alpha, vp, cam_pos,
-                              ox + a, oz - 0.18f, ox + a + 1.6f,
-                              oz + 0.18f, 0.10f, 235, 220, 150, 128);
-                }
+                          150, 150, 152);
             }
             if (!loaded) {
                 continue;
