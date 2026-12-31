@@ -64,4 +64,17 @@ assert "dep[k], invw[k], 1);" in MAIN
 # Os dois caminhos opacos (estatico e modelo) usam o mesmo fog.
 assert VU1.count("loi\t225") == 2
 
-print("VU1 shader contract: fog CPU/VU1 alinhado (15m-70m)")
+# Perfil estavel: opaco segue na VU1; alpha/sombras/glow ficam no EE,
+# que aplica fog e clipping completo. Sombras iniciam desligadas.
+assert "static int cfg_fps_cap = 60;" in MAIN
+assert "static int cfg_shadows = 0;" in MAIN
+assert "if (!cfg_shadows) return;" in MAIN
+assert "b_shadow.vu_verts = NULL;" in MAIN
+assert "b_alpha.vu_verts = NULL;" in MAIN
+assert "b_glow.vu_verts = NULL;" in MAIN
+assert "b_shadow.vu_alpha = 0;" in MAIN
+assert "b_alpha.vu_alpha = 0;" in MAIN
+assert "b_glow.vu_alpha = 0;" in MAIN
+assert "cfg_fps_cap == 60 ? 16.67f : 33.33f" in MAIN
+
+print("VU1 stable profile: opaque VU1 + alpha CPU + shadows OFF + 60 Hz target")
