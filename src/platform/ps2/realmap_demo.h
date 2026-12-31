@@ -733,16 +733,16 @@ static void rm_receiver_init(void)
  * DECISAO DE MODO POR BATCH (regra da regiao strip = fim do coletor):
  * cada batch com strip (b_ground terreno, b_road asfalto, b_build
  * fachadas) tem um modo local por frame: -1 indeciso, 0 lista,
- * 1 strip. A PRIMEIRA emissao decide: se batch_strip_add entra,
- * modo=1 e NENHUM triangulo lista entra depois nesse batch (falha
- * posterior por espaco = trecho pulado, nunca fallback lista);
- * se a primeira falha (VU1 desligado), modo=0 e o frame inteiro
- * vai de lista com clipping CPU (fallback debug integro).
+ * 1 strip. Segmentos que cabem vao ao coletor VU1; qualquer trecho
+ * que cruza a guarda, excede capacidade ou e longo demais cai no
+ * clipping/lista CPU. Os slots CPU e o coletor VU1 sao independentes,
+ * portanto a mistura nao quebra a regiao strip nem descarta geometria.
  * b_flat NUNCA recebe strip (boneco usa a regiao strip dele depois
  * do mapa real): detalhes/vegetacao/modelos = rm_tri/boxes lista.
- * Vertice fora do frustum em strip: clamp de guarda do VU1 +
- * culling por objeto/celula/trecho aqui (box_visible/distancia);
- * parede a <0,55m do plano da camera e pulada (near-plane). */
+ * Vertice fora do frustum em strip: triângulo cruza a guarda e
+ * segue para clipping CPU completo; culling por objeto/celula/
+ * trecho aqui (box_visible/distancia); parede a <0,55m do plano
+ * da camera e pulada (near-plane). */
 enum { RM_DIST_CENTRO = 0, RM_DIST_RESID = 1, RM_DIST_LESTE = 2 };
 static int rm_district(float cx, float cz)
 {
@@ -770,7 +770,7 @@ static void rm_tint(unsigned char *r, unsigned char *g, unsigned char *b,
     *r = rm_clamp_c(fr); *g = rm_clamp_c(fg); *b = rm_clamp_c(fb);
 }
 /* banda 95-112m: cor funde no fog antes do corte de distancia,
- * somando ao fog atmosferico do VU1/CPU (45-120m) p/ nao dar pop */
+ * somando ao fog atmosferico do VU1/CPU (70-145m) p/ nao dar pop */
 static float rm_fog_fade(float dist2)
 {
     float t;
