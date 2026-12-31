@@ -1,8 +1,8 @@
-name: MGEPS2 host validation
+name: MGEPS2 full validation
 
 on:
   push:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "render/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,8 +12,9 @@ permissions:
 
 jobs:
   host-tests:
+    name: Host regression tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,7 +22,51 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.x"
-      - name: Build and run host test suite
+      - name: Build and run complete host test suite
         run: make test
       - name: Run host benchmarks
         run: make bench
+
+  ps2-build:
+    name: PS2 EE + VU1 + OPL ISO build
+    runs-on: ubuntu-latest
+    container:
+      image: ps2dev/ps2dev:latest
+    timeout-minutes: 45
+    env:
+      PS2DEV: /usr/local/ps2dev
+      PS2SDK: /usr/local/ps2dev/ps2sdk
+      GSKIT: /usr/local/ps2dev/gsKit
+      PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/ps2dev/bin:/usr/local/ps2dev/ee/bin:/usr/local/ps2dev/iop/bin:/usr/local/ps2dev/dvp/bin:/usr/local/ps2dev/ps2sdk/bin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Verify PS2 toolchain
+        run: |
+          test -x "$PS2DEV/ee/bin/mips64r5900el-ps2-elf-gcc"
+          test -x "$PS2DEV/dvp/bin/dvp-as"
+          test -f "$PS2SDK/samples/Makefile.pref"
+          test -f "$PS2SDK/samples/Makefile.eeglobal"
+          echo "PS2DEV=$PS2DEV"
+          "$PS2DEV/ee/bin/mips64r5900el-ps2-elf-gcc" --version
+          "$PS2DEV/dvp/bin/dvp-as" --version
+      - name: Clean PS2 build outputs
+        run: rm -rf build
+      - name: Assemble VU1 and build EE ELF, game data and OPL ISO
+        run: make -f Makefile.ps2 iso
+      - name: Verify deliverables
+        run: |
+          test -s build/mgeps2.elf
+          test -s build/vu1_transform.o
+          test -s build/MGES_001.00.MGEPS2.iso
+          file build/mgeps2.elf build/vu1_transform.o build/MGES_001.00.MGEPS2.iso
+      - name: Upload PS2 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MGEPS2-PS2-build
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            build/mgeps2.elf
+            build/vu1_transform.o
+            build/MGES_001.00.MGEPS2.iso
