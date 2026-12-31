@@ -1598,10 +1598,13 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
     xyz_t xyz;
     unsigned char r = v->r, g = v->g, b = v->b;
     unsigned char alpha = v->a;
-    if (alpha > 128) {
-        /* Gouraud CPU (fallback/Square/primeiros frames): o
-         * mesmo modelo que o VU1 aplica no caminho principal. */
-        float ao = (alpha - 128.0f) / 127.0f;
+    if (alpha >= 128) {
+        /* Paridade CPU/VU1: alpha 128 significa AO cheio (1.0);
+         * 129..255 codifica AO 0..1. Sem sombrear o caso 128,
+         * triangulos recortados/fallback ficavam mais claros que
+         * o restante da mesma malha processada pelo VU1. */
+        float ao = alpha == 128 ? 1.0f :
+                   (alpha - 128.0f) / 127.0f;
         unsigned char sr, sg, sb;
         shade_rgb(r, g, b, v->normal.x, v->normal.y, v->normal.z,
                   &sr, &sg, &sb);
