@@ -31,6 +31,7 @@
 
 typedef struct {
     mge_vec3 position;
+    mge_vec3 normal; /* normal Gouraud, interpolada no mesmo t do corte */
     float u, v;
     float r, g, b, a; /* escala do chamador (ex.: 0..255); linear */
     float fog;        /* 0 perto, 1 totalmente na cor do fog */
