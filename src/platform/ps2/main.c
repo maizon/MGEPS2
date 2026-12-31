@@ -7091,10 +7091,21 @@ int main(void)
                  * sombra/glow desenham opacos no XGKICK/CPU),
                  * AA1 do nivel de qualidade no opaco. */
                 int regs = src->textured ? 3 : 2;
-                int verts = src->count / regs;
+                int verts;
                 int need_finish = (vu_world_enabled &&
                                    src->vu_count > 0);
                 qword_t *end_tag;
+                /* REF QWC is 16-bit and the GIF REGLIST must end
+                 * on a complete vertex. Reject a corrupted collector
+                 * before creating a DMA tag; normal capacities are
+                 * deliberately kept below the 65535-QWC ceiling. */
+                if (src->count < 0 || src->count > src->limit ||
+                    (src->count % regs) != 0 ||
+                    ((src->count + 1) / 2) > 0xFFFF) {
+                    batch_drop_tris++;
+                    continue;
+                }
+                verts = src->count / regs;
                 if (verts > 0) {
                     unsigned long long *gt =
                         (unsigned long long *)q;
