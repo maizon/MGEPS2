@@ -1564,8 +1564,8 @@ static unsigned short build_strip_segs[2048];
  * Custo CPU: ~20 flops/vertice emitido, medido no overlay E. */
 static __attribute__((always_inline)) inline void shade_rgb(unsigned char r, unsigned char g,
                       unsigned char b, float nx, float ny, float nz,
-                      unsigned char *out_r, unsigned char *out_g,
-                      unsigned char *out_b)
+                      float ao, unsigned char *out_r,
+                      unsigned char *out_g, unsigned char *out_b)
 {
     float dot, wrap, diff, fill, hemi, lr, lg, lb;
     /* Sem sqrt/divisao no caminho quente: as normais emitidas
@@ -1585,9 +1585,15 @@ static __attribute__((always_inline)) inline void shade_rgb(unsigned char r, uns
     if (lr > 1.22f) lr = 1.22f;
     if (lg > 1.15f) lg = 1.15f;
     if (lb > 1.12f) lb = 1.12f;
-    *out_r = (unsigned char)(r * lr > 255.0f ? 255 : r * lr);
-    *out_g = (unsigned char)(g * lg > 255.0f ? 255 : g * lg);
-    *out_b = (unsigned char)(b * lb > 255.0f ? 255 : b * lb);
+    /* Igual ao VU1: AO entra antes do clamp final de 8 bits. */
+    {
+        float cr = r * lr * ao;
+        float cg = g * lg * ao;
+        float cb = b * lb * ao;
+        *out_r = (unsigned char)(cr > 255.0f ? 255 : cr);
+        *out_g = (unsigned char)(cg > 255.0f ? 255 : cg);
+        *out_b = (unsigned char)(cb > 255.0f ? 255 : cb);
+    }
 }
 
 static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
@@ -1607,12 +1613,8 @@ static void batch_vertex(batch_t *batch, mge_vec3 cam_pos,
         float ao = alpha == 128 ? 1.0f :
                    (alpha - 128.0f) / 127.0f;
         if (!pre_shaded) {
-            unsigned char sr, sg, sb;
             shade_rgb(r, g, b, v->normal.x, v->normal.y, v->normal.z,
-                      &sr, &sg, &sb);
-            r = (unsigned char)(sr * ao);
-            g = (unsigned char)(sg * ao);
-            b = (unsigned char)(sb * ao);
+                      ao, &r, &g, &b);
         }
         alpha = 128;
     }
@@ -3648,7 +3650,7 @@ static void emit_quad_distant(batch_t *batch, const mge_mat4 *vp,
             return;
         }
     }
-    shade_rgb(r, g, b, 0.0f, 1.0f, 0.0f, &sr, &sg, &sb);
+    shade_rgb(r, g, b, 0.0f, 1.0f, 0.0f, 1.0f, &sr, &sg, &sb);
     for (i = 0; i < 4; i++) {
         corner[i] = evn(px[i], y, pz[i], px[i] / 4.0f, pz[i] / 4.0f,
                         sr, sg, sb, 0.0f, 1.0f, 0.0f, 1.0f);
