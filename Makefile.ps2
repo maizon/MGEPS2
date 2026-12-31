@@ -6,6 +6,17 @@ EE_INCS += -Iinclude
 
 all: $(EE_BIN) build/chunk0.mgck build/city.bin
 
+.PHONY: iso
+iso: build/mgeps2.iso
+
+# Gera a ISO completa com todos os recursos que o runtime abre em cdrom0:.
+# Evita esquecer CITY.BIN ou CHUNK0.MGC ao montar a imagem manualmente.
+build/mgeps2.iso: $(EE_BIN) build/audsrv.irx build/chunk0.mgck build/city.bin tools/make_iso.py
+	python3 tools/make_iso.py $(EE_BIN) $@ \
+	  --extra 'AUDSRV.IRX;1=build/audsrv.irx' \
+	  --extra 'CHUNK0.MGC;1=build/chunk0.mgck' \
+	  --extra 'CITY.BIN;1=build/city.bin'
+
 build/ps2_main.o: src/platform/ps2/main.c
 	mkdir -p build
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
