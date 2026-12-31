@@ -88,6 +88,7 @@
 #include <timer.h>
 
 #include "mgeps2/animation.h"
+#include "mgeps2/batch_capacity.h"
 #include "mgeps2/audio.h"
 #include "mgeps2/character.h"
 #include "mgeps2/camera.h"
@@ -136,7 +137,15 @@
 #define CHUNK_SIZE 16.0f
 #define MAX_LOADED_CHUNKS 160
 #define PACKET_QWORDS 16384
-#define BATCH_MAX_SLOTS 24000
+#define BATCH_MAX_SLOTS 24000 /* limite de HUD/sprites */
+#define GROUND_CPU_SLOTS 96000
+#define ROAD_CPU_SLOTS 24000
+#define BUILD_CPU_SLOTS 88000
+#define FLAT_CPU_SLOTS 120000
+#define ENV_CPU_SLOTS 12000
+#define ALPHA_CPU_SLOTS 20000
+#define SHADOW_CPU_SLOTS 12000
+#define GLOW_CPU_SLOTS 16000
 
 static framebuffer_t frame[2];
 static zbuffer_t zbuffer;
@@ -1523,14 +1532,14 @@ typedef struct {
 /* Buffers de slots por material (grama/asfalto/fachada/flat):
  * emit_world preenche os quatro numa travessia so; o pacote GIF
  * copia cada um na sua secao com a textura certa. */
-static unsigned long long ground_slots[24000] __attribute__((aligned(16)));
-static unsigned long long road_slots[6000] __attribute__((aligned(16)));
-static unsigned long long build_slots[22000] __attribute__((aligned(16)));
-static unsigned long long flat_slots[120000] __attribute__((aligned(16)));
-static unsigned long long env_slots[3000] __attribute__((aligned(16)));
-static unsigned long long alpha_slots[5000] __attribute__((aligned(16)));
-static unsigned long long shadow_slots[3000] __attribute__((aligned(16))); /* nucleo sombra DATE */
-static unsigned long long glow_slots[4000] __attribute__((aligned(16)));
+static unsigned long long ground_slots[GROUND_CPU_SLOTS] __attribute__((aligned(64)));
+static unsigned long long road_slots[ROAD_CPU_SLOTS] __attribute__((aligned(64)));
+static unsigned long long build_slots[BUILD_CPU_SLOTS] __attribute__((aligned(64)));
+static unsigned long long flat_slots[FLAT_CPU_SLOTS] __attribute__((aligned(64)));
+static unsigned long long env_slots[ENV_CPU_SLOTS] __attribute__((aligned(64)));
+static unsigned long long alpha_slots[ALPHA_CPU_SLOTS] __attribute__((aligned(64)));
+static unsigned long long shadow_slots[SHADOW_CPU_SLOTS] __attribute__((aligned(64))); /* nucleo sombra DATE */
+static unsigned long long glow_slots[GLOW_CPU_SLOTS] __attribute__((aligned(64)));
 
 struct emit_vertex {
     mge_vec3 pos;
@@ -1713,10 +1722,40 @@ static int skip_guard_begin(float cx, float cy, float cz, float r,
 }
 static void skip_guard_end(int prev) { batch_skip_guard = prev; }
 
+static int batch_can_append_vertices(const batch_t *batch, int vertices)
+{
+    int slots_per_vertex;
+    if (batch == NULL || batch->slots == NULL) return 0;
+    slots_per_vertex = batch->textured ? 3 : 2;
+    return mge_batch_capacity_fits(batch->count, batch->limit,
+                                   slots_per_vertex, vertices);
+}
+
 static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                            mge_vec3 cam_pos, const emit_vertex tri[3])
 {
-    int i, need = batch->textured ? 9 : 6;
+    int i;
+    float pcx[3], pcy[3], pcz[3], pcw[3];
+    int have_clip = 0;
+    if (batch == NULL || vp == NULL || tri == NULL ||
+        batch->slots == NULL || batch->count < 0 ||
+        batch->count > batch->limit) {
+        batch_drop_tris++;
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        if (!mge_batch_float_valid(tri[i].pos.x) ||
+            !mge_batch_float_valid(tri[i].pos.y) ||
+            !mge_batch_float_valid(tri[i].pos.z) ||
+            !mge_batch_float_valid(tri[i].u) ||
+            !mge_batch_float_valid(tri[i].v) ||
+            !mge_batch_float_valid(tri[i].normal.x) ||
+            !mge_batch_float_valid(tri[i].normal.y) ||
+            !mge_batch_float_valid(tri[i].normal.z)) {
+            batch_drop_tris++;
+            return;
+        }
+    }
     float pcx[3], pcy[3], pcz[3], pcw[3];
     int have_clip = 0;
     /* Lista depois da regiao strip: vu1_draw_batch trataria
@@ -1725,7 +1764,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
     int force_cpu_local = batch_force_cpu || batch->strip_start >= 0;
     if (batch_skip_guard && !force_cpu_local && vu_world_enabled &&
         batch->vu_verts != NULL) {
-        if (batch->vu_count + 3 <= batch->vu_limit) {
+        if (mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, 3)) {
             batch->vu_verts[batch->vu_count++] = tri[0];
             batch->vu_verts[batch->vu_count++] = tri[1];
             batch->vu_verts[batch->vu_count++] = tri[2];
@@ -1750,7 +1789,10 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
              * [0,35..115] cobre near 0,3/far 120. Triangulo
              * cruzando a borda: clipping CPU (Sutherland) em
              * vez do clamp VU1 que deformava STQ/cor. */
-            if (!(cw > 0.35f) || cw > 115.0f ||
+            if (!mge_batch_float_valid(cx) ||
+                !mge_batch_float_valid(cy) ||
+                !mge_batch_float_valid(cw) ||
+                !(cw > 0.35f) || cw > 115.0f ||
                 cx < -1.15f * cw || cx > 1.15f * cw ||
                 cy < -1.15f * cw || cy > 1.15f * cw) {
                 ok = 0;
@@ -1781,7 +1823,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                   pcy[2] > 1.15f * pcw[2])))
                 return;
         }
-        if (ok && batch->vu_count + 3 <= batch->vu_limit) {
+        if (ok && mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, 3)) {
             batch->vu_verts[batch->vu_count++] = tri[0];
             batch->vu_verts[batch->vu_count++] = tri[1];
             batch->vu_verts[batch->vu_count++] = tri[2];
@@ -1808,7 +1850,11 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 cz[i] = m[2]*p.x + m[6]*p.y + m[10]*p.z + m[14];
                 cw[i] = m[3]*p.x + m[7]*p.y + m[11]*p.z + m[15];
             }
-            if (!(cw[i] > 0.05f) || cz[i] < -cw[i] ||
+            if (!mge_batch_float_valid(cx[i]) ||
+                !mge_batch_float_valid(cy[i]) ||
+                !mge_batch_float_valid(cz[i]) ||
+                !mge_batch_float_valid(cw[i]) ||
+                !(cw[i] > 0.05f) || cz[i] < -cw[i] ||
                 cz[i] > cw[i]) {
                 inside = 0;
             }
@@ -1834,7 +1880,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 return; /* fora inteiro: sem clipping caro */
             }
             if (on_screen) {
-                if (batch->count + need > batch->limit) {
+                if (!batch_can_append_vertices(batch, 3)) {
                     batch_drop_tris++;
                     return;
                 }
@@ -1871,7 +1917,8 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
         if (gn < 3) {
             return;
         }
-        if (batch->count + need * (gn - 2) > batch->limit) {
+        if (gn > MGE_GCLIP_MAX_OUTPUT ||
+            !batch_can_append_vertices(batch, 3 * (gn - 2))) {
             batch_drop_tris += gn - 2;
             return;
         }
@@ -1882,7 +1929,10 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             float cw = m[3]*gout[gi].position.x +
                        m[7]*gout[gi].position.y +
                        m[11]*gout[gi].position.z + m[15];
-            if (cw <= 0.001f) {
+            if (!mge_batch_float_valid(cx) ||
+                !mge_batch_float_valid(cy) ||
+                !mge_batch_float_valid(cz) ||
+                !(cw > 0.001f) || !mge_batch_float_valid(cw)) {
                 batch_drop_tris += gn - 2;
                 return;
             }
@@ -1903,7 +1953,8 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
                 float cw = m[3]*gv->position.x + m[7]*gv->position.y +
                            m[11]*gv->position.z + m[15];
                 emit_vertex v;
-                if (cw <= 0.001f) {
+                if (!(cw > 0.001f) || !mge_batch_float_valid(cw)) {
+                    batch_drop_tris += gn - 2;
                     return;
                 }
                 v.pos = gv->position;
@@ -1948,8 +1999,9 @@ static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
         batch->strip_segs = batch->strip_seg_buf;
         batch->strip_seg_count = 0;
     }
-    if (batch->strip_seg_count >= batch->strip_seg_cap ||
-        batch->vu_count + n > batch->vu_limit)
+    if (batch->strip_seg_count < 0 ||
+        batch->strip_seg_count >= batch->strip_seg_cap ||
+        !mge_batch_capacity_fits(batch->vu_count, batch->vu_limit, 1, n))
         return 0;
     for (i = 0; i < n; i++) {
         emit_vertex v = verts[i];
@@ -6702,45 +6754,45 @@ int main(void)
         clutbuffer_t no_clut;
         int sec; pending_gs = 0;
         b_ground.slots = ground_slots; b_ground.count = 0;
-        b_ground.limit = 24000; b_ground.textured = 1;
+        b_ground.limit = GROUND_CPU_SLOTS; b_ground.textured = 1;
         b_ground.vu_verts = ground_vu; /* auge: chao no VU1 */ b_ground.vu_count = 0;
         b_ground.vu_limit = 24576; b_ground.strip_start = -1;
         b_ground.strip_seg_buf = ground_strip_segs; b_ground.strip_seg_cap = 1024; b_ground.vu_model = NULL; b_ground.vu_alpha = 0;
         b_road.slots = road_slots; b_road.count = 0;
-        b_road.limit = 6000; b_road.textured = 1;
+        b_road.limit = ROAD_CPU_SLOTS; b_road.textured = 1;
         b_road.vu_verts = road_vu; /* auge: rua no VU1 */ b_road.vu_count = 0;
         b_road.vu_limit = 1800; b_road.strip_start = -1;
         b_road.strip_seg_buf = road_strip_segs; b_road.strip_seg_cap = 512; b_road.vu_model = NULL; b_road.vu_alpha = 0;
         b_build.slots = build_slots; b_build.count = 0;
-        b_build.limit = 22000; b_build.textured = 1;
+        b_build.limit = BUILD_CPU_SLOTS; b_build.textured = 1;
         b_build.vu_verts = build_vu; b_build.vu_count = 0;
         b_build.vu_limit = 6600; b_build.strip_start = -1;
         b_build.strip_seg_buf = build_strip_segs; b_build.strip_seg_cap = 2048; b_build.vu_model = NULL; b_build.vu_alpha = 0;
         b_flat.slots = flat_slots; b_flat.count = 0;
-        b_flat.limit = 120000; b_flat.textured = 0;
+        b_flat.limit = FLAT_CPU_SLOTS; b_flat.textured = 0;
         b_flat.vu_verts = flat_vu; b_flat.vu_count = 0;
         b_flat.vu_limit = 57344; b_flat.strip_start = -1;
         b_flat.strip_seg_buf = NULL; b_flat.strip_seg_cap = 0; b_flat.vu_model = NULL; b_flat.vu_alpha = 0;
         b_env.slots = env_slots; b_env.count = 0;
-        b_env.limit = 3000; b_env.textured = 1;
+        b_env.limit = ENV_CPU_SLOTS; b_env.textured = 1;
         b_env.vu_verts = env_vu; b_env.vu_count = 0;
         b_env.vu_limit = 900; b_env.strip_start = -1;
         b_env.strip_seg_buf = NULL; b_env.strip_seg_cap = 0; b_env.vu_model = NULL; b_env.vu_alpha = 0;
         b_shadow.slots = shadow_slots; b_shadow.count = 0;
-        b_shadow.limit = 3000; b_shadow.textured = 0;
+        b_shadow.limit = SHADOW_CPU_SLOTS; b_shadow.textured = 0;
         b_shadow.vu_verts = shadow_vu; b_shadow.vu_count = 0;
         b_shadow.vu_limit = 4096; b_shadow.strip_start = -1;
         b_shadow.strip_seg_buf = NULL; b_shadow.strip_seg_cap = 0;
         b_shadow.vu_model = NULL; b_shadow.vu_alpha = 1;
         shadow_core_batch = &b_shadow;
         b_alpha.slots = alpha_slots; b_alpha.count = 0;
-        b_alpha.limit = 5000; b_alpha.textured = 0;
+        b_alpha.limit = ALPHA_CPU_SLOTS; b_alpha.textured = 0;
         b_alpha.vu_verts = alpha_vu; b_alpha.vu_count = 0;
         b_alpha.vu_limit = 6144; b_alpha.strip_start = -1;
         b_alpha.strip_seg_buf = NULL; b_alpha.strip_seg_cap = 0; b_alpha.vu_model = NULL;
         b_alpha.vu_alpha = 1; /* sombra/alpha transformado no VU1 */
         b_glow.slots = glow_slots; b_glow.count = 0;
-        b_glow.limit = 4000; b_glow.textured = 0;
+        b_glow.limit = GLOW_CPU_SLOTS; b_glow.textured = 0;
         b_glow.vu_verts = glow_vu; b_glow.vu_count = 0;
         b_glow.vu_limit = 3072; b_glow.strip_start = -1;
         b_glow.strip_seg_buf = NULL; b_glow.strip_seg_cap = 0; b_glow.vu_model = NULL;
@@ -7073,10 +7125,19 @@ int main(void)
                  * sombra/glow desenham opacos no XGKICK/CPU),
                  * AA1 do nivel de qualidade no opaco. */
                 int regs = src->textured ? 3 : 2;
-                int verts = src->count / regs;
+                int verts;
                 int need_finish = (vu_world_enabled &&
                                    src->vu_count > 0);
                 qword_t *end_tag;
+                /* DMA REF QWC is 16-bit; REGLIST data must end
+                 * on a complete vertex. Validate before tag creation. */
+                if (src->count < 0 || src->count > src->limit ||
+                    (src->count % regs) != 0 ||
+                    ((src->count + 1) / 2) > 0xFFFF) {
+                    batch_drop_tris++;
+                    continue;
+                }
+                verts = src->count / regs;
                 if (verts > 0) {
                     unsigned long long *gt =
                         (unsigned long long *)q;
