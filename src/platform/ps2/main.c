@@ -2841,7 +2841,6 @@ static void emit_quad_alpha(batch_t *batch, const mge_mat4 *vp,
 
 static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                        batch_t *batch, batch_t *batch_flat,
-                       batch_t *batch_alpha,
                        const mge_mat4 *vp,
                        const mge_world_grid *grid, mge_vec3 cam_pos)
 {
@@ -2874,7 +2873,6 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
             }
             if (box_visible(ox + 8.0f, 1.0f, oz + 8.0f,
                             11.5f, 2.0f, 11.5f)) {
-                int d;
                 if (cx == 0 && cz == 0) {
                     gr = 150; gg = 146; gb = 138; /* praca */
                 } else if ((cx + cz) & 1) {
@@ -2898,8 +2896,8 @@ static void emit_world(batch_t *batch_ground, batch_t *batch_road,
                               oz + CHUNK_SIZE - 3.0f, 0.04f,
                               176, 164, 146);
                 }
-                /* Ruas de 6 m centradas nas bordas do chunk. */
-                /* As duas faixas de asfalto usam cor neutra; as
+                /* Ruas de 6 m centradas nas bordas do chunk.
+                 * As duas faixas usam cor neutra; as
                  * calcadas ficam no material ground, fora da pista.
                  * Nao desenhar tiras bege nem tracejado amarelo aqui:
                  * eram a origem das linhas sobre o asfalto. */
@@ -5052,7 +5050,7 @@ int main(void)
         b_glow.vu_limit = 0;
         emit_vehicle(&b_flat, &b_env, &b_glow, &vp, cam_pos);
         emit_world(&b_ground, &b_road, &b_build, &b_flat,
-                   &b_alpha, &vp, &grid, cam_pos);
+                   &vp, &grid, cam_pos);
         emit_obstacles(&b_flat, &vp, cam_pos);
         emit_checkpoint_gate(&b_flat, &vp, cam_pos, elapsed);
         emit_cones(&b_flat, &vp, cam_pos);
