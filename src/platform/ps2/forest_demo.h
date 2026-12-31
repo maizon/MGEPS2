@@ -13,6 +13,7 @@
  * pinheiro na camera). Emissao perto->longe: se o coletor
  * VU1 lotar, some o fundo no fog, nunca o primeiro plano. */
 #include "forest_baked.h"
+#include "forest_subcells.h"
 
 #define RM_DEMO_SPAWN_X (-12.0f)
 #define RM_DEMO_SPAWN_Z (-12.0f)
@@ -97,32 +98,52 @@ static void rm_collide(mge_vec3 *pos, float radius)
     if (pos->z > 45.0f) pos->z = 45.0f;
 }
 
+
 static void forest_emit_static(batch_t *b, const mge_mat4 *vp,
                                mge_vec3 cam)
 {
-    int cell, i, k, pass;
+    /* Fase 2 EE x VU: subcelulas XZ 4 m com esfera real
+     * (forest_subcells.h). Subcelula inteira no frustum usa
+     * skip-guard: tris vao crus ao VU1 sem vu0_clip3 por
+     * triangulo no EE. Cortada pela borda: guarda completa
+     * por triangulo, como antes (ADC nunca mata pedaco). */
+    int cell, j, k, pass;
+    batch_trusted = 1;
     for (pass = 0; pass < 2; pass++)
-    for (cell = 0; cell < 64; cell++) {
-        float cx = (cell % 8) * 12.0f - 42.0f;
-        float cz = (cell / 8) * 12.0f - 42.0f;
+    for (cell = 0; cell < FOREST_SUBCELLS; cell++) {
+        const short *meta = forest_sub_meta[cell];
+        float cx = meta[2] * 0.01f;
+        float cy = meta[3] * 0.01f;
+        float cz = meta[4] * 0.01f;
+        float radius = meta[5] * 0.01f;
         float dx = cx - cam.x, dz = cz - cam.z;
-        int start, count;
-        if (dx * dx + dz * dz > 105.0f * 105.0f) continue;
-        if ((pass == 0) != (dx * dx + dz * dz < 48.0f * 48.0f))
+        float d2 = dx * dx + dz * dz;
+        int start, count, sg;
+        if (d2 > 105.0f * 105.0f) continue;
+        if ((pass == 0) != (d2 < 48.0f * 48.0f)) continue;
+        if (!box_visible(cx, cy, cz, radius, radius, radius))
             continue;
-        if (!box_visible(cx, 5.0f, cz, 9.0f, 24.0f, 9.0f)) continue;
-        start = forest_cell_range[cell][0];
-        count = forest_cell_range[cell][1];
-        /* sem skip-guard: a esfera da celula nao contem a
-         * montanha (ate 26 m); guarda por triangulo clipa certo
-         * em vez do ADC matar pedaco da celula (sumia no VU). */
-        for (i = start; i < start + count; i++) {
+        start = meta[0];
+        count = meta[1];
+        /* Estatico residente REVERTIDO 13:07: fotos do Maicon
+         * (lago em lascas) + lab divergente em angulos que a
+         * captura curta nao pegou. Terreno/agua voltam ao
+         * caminho do marco (subcelula + skip-guard + coletor
+         * formato VU); residente so reentra provado no angulo
+         * do lago em movimento. */
+        /* Skip-guard estatico DESLIGADO 13:10: esfera da subcelula
+         * dentro do frustum nao garante guarda VU1 (1,15cw) p/
+         * tri longo de agua/terreno -- lascas no lago (fotos
+         * Maicon + lab). Guarda por triangulo volta; subcelula
+         * fica so p/ culling. */
+        sg = batch_skip_guard; batch_skip_guard = 0;
+        for (j = start; j < start + count; j++) {
+            int i = forest_sub_index[j];
             emit_vertex tri[3];
             /* Backface culling: winding do bake e consistente
              * com a normal flat (5820/5822 tris conferidos
              * offline); face de costas nao emite, nao paga
-             * guarda VU0, nao vai ao VU1 nem rasteriza.
-             * ~40% dos tris de malha fechada/terreno. */
+             * guarda VU0, nao vai ao VU1 nem rasteriza. */
             {
                 const short *p0 = forest_static_pos[i * 3];
                 float nx = forest_static_nor[i][0];
@@ -147,6 +168,7 @@ static void forest_emit_static(batch_t *b, const mge_mat4 *vp,
             }
             batch_triangle(b, vp, cam, tri);
         }
+        skip_guard_end(sg);
     }
 }
 
@@ -154,6 +176,7 @@ static void forest_emit_instances(batch_t *b, batch_t *b_alpha,
                                   const mge_mat4 *vp, mge_vec3 cam)
 {
     int i, t, k, pass;
+    batch_trusted = 1;
     for (pass = 0; pass < 2; pass++)
     for (i = 0; i < FOREST_INSTANCES; i++) {
         int type = forest_inst[i][0];
@@ -211,6 +234,11 @@ static void forest_emit_instances(batch_t *b, batch_t *b_alpha,
                 tris = FOREST_PINE_LOD1_TRIS;
             }
         }
+        /* Instancia residente (modelo VU1) REVERTIDA 12:58:
+         * quebrava fundo/terreno nas cenas do lago (lab MAE
+         * 5-14, fotos do Maicon) -- sem quebrar manda. Estatico
+         * residente limpo fica; instancia volta quando o
+         * caminho modelo/list provar equivalencia. */
         /* Esfera precisa CONTER a arvore (canto do LOD0 a
          * 4,53 m do centro): raio 3,9 deixava tri de borda ir
          * cru ao VU1 e o ADC matar o tri inteiro. */
@@ -276,6 +304,7 @@ static void emit_real_map(batch_t *b_ground, batch_t *b_road,
     (void)elapsed;
     forest_emit_static(b_flat, vp, cam);
     forest_emit_instances(b_flat, b_alpha, vp, cam);
+    batch_trusted = 0;
     /* Sombra da casa e do poco: elipses fixas ancorando os
      * volumes grandes (antes flutuavam sem sombra nenhuma). */
     if (b_alpha) {

@@ -98,3 +98,44 @@
   historico no Git (b11c23a/0488 recuperaveis). Env VU +
   NOP latencia STQ testado e refutado (MAE labcar segue
   2,8-4,3): env continua CPU.
+- Menu TESTE/JOGAR (Maicon 12:34): toda build abre no menu
+  (padrao JOGAR, setas+X; Select+Triangulo volta). TESTE =
+  lab mundo aberto deterministico CPUxVU1 + marcador (mesmo
+  da build EQUIV=2, agora runtime); JOGAR = controle/audio
+  sem marcador. Provado em captura PCSX2 com tecla injetada:
+  menu-inicial/teste-selecionado/modo-teste/jogar-andando.
+  ELF MGEPS2_RBMENU_20261231-1240_121639.elf.
+- Fase 2 baseline (frentes A/B/C): MAE lab 0,000-0,068 media
+  0,023 SSIM>=0,99989; OSD local EE 32,8-45,6% VU 6,3-7,6%
+  FPS 25,8-29,9 (host llvmpipe gargalo, so A/B). Cena atual:
+  so flat+env ativos; EE gasta emit (validacao+vu0_clip3+
+  Sutherland) e empacote 48B/vert em ~73 lotes FLUSHA.
+  vsm mundo 133 ciclos/vert, cauda clip/ADC com 35 NOP/NOP;
+  reescalonar -> ~101; double-buffer DMEM ganho incerto,
+  medir antes. Ordem: contadores -> quick wins guarda ->
+  subcelulas -> coletor formato VU -> instancias bake ->
+  boneco -> strip -> serializacao.
+- Fase 2 lote1+brutal+extremo (12:42-13:03): antes oficial
+  aparelho Maicon EE 60% VU 12% (menu); subcelulas 4m
+  (541 grupos, esfera real) VU pico 15% EE ~60% (dado
+  voluntario dele; ele NAO e testador, metodo proprio).
+  Coletor formato VU (DMA REF, sem empacote) nao moveu EE
+  no aparelho (estimativa errada reconhecida). Contadores
+  SKP/GRD/CPU/LOT no overlay. Estatico residente formato
+  VU (assado 1x, plano por subcelula, EE so culla/dispara)
+  limpo no lab. Instancia residente modelo VU1 QUEBROU
+  fundo/terreno lago (lab MAE 5-14, fotos Maicon 12:58):
+  REVERTIDA, instancia segue emissao+skip-guard. Fila
+  oficial: VU1 comando -> VU0 fisica/animacao/multidao ->
+  SPU2 audio -> GS/DMA/VRAM/IPU/scratchpad -> frames
+  maximos lisos -> efeitos/animacoes um por vez.
+- Restaurada progresso 13:17: residente+coletor formato VU
+  revertidos (quebraram lago/casa, fotos Maicon); base marco
+  + menu + subcelulas culling + contadores SKP/GRD/CPU/LOT.
+  Lab 110s: 13 pares CPUxVU MAE 0-0,068 (2 agua 0,64/0,85),
+  print VU lago limpo restaurada_t52. ELF progresso nome unico.
+- Lote trusted 13:22: validacao 24 floats/tri pulada p/
+  floresta assada (exato, nunca rejeitava) + margem near
+  0,06 no skip-guard. Lab 110s: 16 pares MAE 0-0,068,
+  print VU lago limpo trusted_t24. Frente B vsm
+  reescalonado 133->101 ciclos/vert pronto p/ proximo lote.

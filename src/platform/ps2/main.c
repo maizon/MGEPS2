@@ -208,6 +208,14 @@ static int vu_world_verts = 0;   /* vertices VU1 do ultimo frame */
 static int vu_world_tris = 0;    /* triangulos VU1 do ultimo frame */
 static int vu_cpu_clip_tris = 0; /* fallback clipping CPU no frame */
 static int batch_drop_tris = 0; /* overflow/clip: nunca silencioso */
+/* Fase 2 EE x VU: onde cada triangulo de lista pagou guarda.
+ * SKP = skip-guard por objeto (sem vu0_clip3), GRD = guarda
+ * por triangulo no EE, CPU = caiu p/ caminho CPU. Soma dos
+ * tres = tris de lista submetidos; meta e GRD+CPU -> SKP/VU. */
+static int fase2_skip_tris = 0;
+static int fase2_guard_tris = 0;
+static int fase2_cpu_tris = 0;
+static int fase2_vu_batches = 0; /* lotes VU1 enviados/frame */
 static int tex_4bpp = 0;    /* textura .mgtx 4bpp via CLUT ativa */
 
 /* ---- Chunk real .mgck (melhor esforco) ---- */
@@ -309,6 +317,12 @@ static int menu_open = 0, menu_cat = 0, menu_item = 0;
 static int cfg_effects = 0;
 static int cfg_fps_cap = 60;     /* alvo padrao: 60 Hz (um vsync por frame) */
 static int cfg_shadows = 0;      /* desativadas por padrao: estabilidade/EE budget */
+/* Menu inicial TESTE/JOGAR (Maicon 2026-12-31 12:34): toda
+ * build abre no menu; TESTE = laboratorio deterministico do
+ * agente (cenas CPUxVU1 + marcador), JOGAR = jogavel normal
+ * (controle/audio, sem marcador). Uma build p/ os dois. */
+static int app_mode = 0; /* 0 menu, 1 teste, 2 jogar */
+static long teste_frame = 0;
 static char menu_msg[40] = "";
 static int demo_wp = 0;      /* esquina alvo do piloto demo */
 static float go_flash = 0.0f;
@@ -1704,6 +1718,10 @@ static int batch_skip_guard = 0;
  * sem isto batch_triangle tentaria VU1 de novo e o triangulo
  * cruzando near/borda viraria spike no PS2 real. */
 static int batch_force_cpu = 0;
+/* Geometria assada (floresta): vertices short*0,01/normal
+ * char/127, finitos por construcao -- validacao 24 floats/tri
+ * nunca rejeita; pular e exato. SO floresta liga isto. */
+static int batch_trusted = 0;
 static int sphere_fully_inside(float cx, float cy, float cz, float r)
 {
     int i;
@@ -1715,7 +1733,10 @@ static int sphere_fully_inside(float cx, float cy, float cz, float r)
                   frustum_planes[i].normal.y * cy +
                   frustum_planes[i].normal.z * cz +
                   frustum_planes[i].d;
-        if (!mge_batch_float_valid(d) || d <= r) return 0;
+        /* near (plano 4): margem 0,06 p/ guarda cw>0,35 -- sem
+         * isto faixa de 5cm ia crua e ADC matava o tri. */
+        if (!mge_batch_float_valid(d) ||
+            d <= r + (i == 4 ? 0.06f : 0.0f)) return 0;
     }
     return 1;
 }
@@ -1766,7 +1787,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
         batch_drop_tris++;
         return;
     }
-    for (i = 0; i < 3; i++) {
+    for (i = 0; !batch_trusted && i < 3; i++) {
         if (!mge_batch_float_valid(tri[i].pos.x) ||
             !mge_batch_float_valid(tri[i].pos.y) ||
             !mge_batch_float_valid(tri[i].pos.z) ||
@@ -1789,6 +1810,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             batch->vu_verts[batch->vu_count++] = tri[0];
             batch->vu_verts[batch->vu_count++] = tri[1];
             batch->vu_verts[batch->vu_count++] = tri[2];
+            fase2_skip_tris++;
             return;
         }
         /* Coletor VU1 cheio: continua no caminho CPU abaixo.
@@ -1802,6 +1824,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
     if (!force_cpu_local && vu_world_enabled &&
         batch->vu_verts != NULL) {
         int ok = 1;
+        fase2_guard_tris++;
         { mge_vec3 pp[3] = {tri[0].pos, tri[1].pos, tri[2].pos};
           vu0_clip3(vp->m, pp, pcx, pcy, pcz, pcw); }
         for (i = 0; i < 3; i++) {
@@ -1859,6 +1882,7 @@ static void batch_triangle(batch_t *batch, const mge_mat4 *vp,
             vu_cpu_clip_tris++;
         }
     }
+    fase2_cpu_tris++;
     /* Caminho rapido: triangulo todo entre near/far projeta
      * direto, sem o clipping generico do nucleo. */
     {
@@ -2064,9 +2088,9 @@ static int batch_strip_add(batch_t *batch, const emit_vertex *verts, int n)
         batch->strip_seg_count = 0;
     }
     for (i = 0; i < n; i++) {
-        emit_vertex v = verts[i];
-        if (i < 2) v.a = 0; /* ADC: 2 primeiros nao geram tri */
-        batch->vu_verts[batch->vu_count++] = v;
+        { emit_vertex v = verts[i];
+          if (i < 2) v.a = 0;
+          batch->vu_verts[batch->vu_count++] = v; }
     }
     batch->strip_seg_buf[batch->strip_seg_count++] =
         (unsigned short)n;
@@ -3718,7 +3742,7 @@ static void emit_player(batch_t *batch, const mge_mat4 *vp,
             batch->strip_seg_count = ROGUE_STRIP_SEGS;
             for (i = 0; i < ROGUE_STRIP_VERTS; i++) {
                 emit_vertex v = rogue_world[rogue_strip_idx[i]];
-                if (rogue_strip_adc[i]) v.a = 0; /* ADC restart */
+                if (rogue_strip_adc[i]) v.a = 0;
                 batch->vu_verts[batch->vu_count++] = v;
             }
         } else {
@@ -5236,11 +5260,6 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
             q0[1].f[2] = v->normal.z; q0[1].f[3] = v->v;
             q0[2].f[0] = v->r; q0[2].f[1] = v->g;
             q0[2].f[2] = v->b;
-            /* a<128 fora de restart ADC e alpha vazado p/ batch
-             * opaco: (a-128)/127 negativo virava AO negativo =
-             * triangulo preto no VU1. Satura p/ AO cheio. */
-            /* Multiplicacao, nao divisao: div FPU e a operacao
-             * mais lenta do loop quente (~16 mil/frame aqui). */
             q0[2].f[3] = batch->vu_alpha ? v->a * (1.0f / 128.0f) :
                 (strip_mode && v->a == 0) ? -1.0f :
                 (v->a <= 128) ? 1.0f :
@@ -5288,7 +5307,8 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
                 if (seg_count > 80) seg_count = 80;
                 packet2_utils_vu_add_unpack_data(
                     pkt, 22 + seg * 3,
-                    &vu_input[22 + seg * 3], seg_count * 3, 0);
+                    &vu_input[22 + seg * 3],
+                    seg_count * 3, 0);
             }
         }
         packet2_utils_vu_add_start_program(pkt, 0);
@@ -5309,6 +5329,7 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
         vu_inflight = 1;
         vu_stage ^= 1;
         sent += count;
+        fase2_vu_batches++;
         sent_tris += strip_mode ? (count - 2 * segs_used)
                                 : count / 3;
         offset += count;
@@ -5318,6 +5339,7 @@ static int vu1_draw_batch(batch_t *batch, const mge_mat4 *vp,
     vu_world_tris += sent_tris;
     return sent;
 }
+
 
 /* Cubo pelo caminho CPU (fallback e comparacao com Quadrado). */
 static void cpu_draw_mesh(batch_t *batch, const mge_mesh *cube,
@@ -6044,6 +6066,84 @@ static void boot_stage(const char *stage, int step)
     }
 }
 
+
+/* Menu inicial TESTE/JOGAR: tela propria antes do loop (e no
+ * retorno via Select+Triangulo). Setas escolhem, X/Start
+ * confirma. Padrao JOGAR p/ o Maicon; agente sobe p/ TESTE. */
+static int boot_menu_select(void)
+{
+    static packet_t *menu_packet = NULL;
+    prim_t prim_sprite;
+    color_t prim_color;
+    int sel = 1; /* 0 TESTE, 1 JOGAR */
+    unsigned short prev = 0xFFFF;
+    if (menu_packet == NULL) {
+        menu_packet = packet_init(4096, PACKET_NORMAL);
+        if (menu_packet == NULL) return 2;
+    }
+    prim_sprite.type = PRIM_SPRITE;
+    prim_sprite.shading = PRIM_SHADE_FLAT;
+    prim_sprite.mapping = DRAW_DISABLE;
+    prim_sprite.fogging = DRAW_DISABLE;
+    prim_sprite.blending = DRAW_DISABLE;
+    prim_sprite.antialiasing = DRAW_DISABLE;
+    prim_sprite.mapping_type = PRIM_MAP_ST;
+    prim_sprite.colorfix = PRIM_UNFIXED;
+    prim_color.r = 0x80; prim_color.g = 0x80;
+    prim_color.b = 0x80; prim_color.a = 0x80;
+    prim_color.q = 1.0f;
+    for (;;) {
+        sprite_batch sprites;
+        qword_t *q = menu_packet->data;
+        q = draw_framebuffer(q, 0, &frame[0]);
+        q = draw_primitive_xyoffset(q, 0, GS_OX, GS_OY);
+        q = draw_disable_tests(q, 0, &zbuffer);
+        q = draw_clear(q, 0, GS_OX, GS_OY, SCREEN_W, SCREEN_H,
+                       18, 34, 24);
+        q = draw_prim_start(q, 0, &prim_sprite, &prim_color);
+        sprites.slots = (unsigned long long *)q;
+        sprites.count = 0;
+        sprites.limit = 7600;
+        draw_text(&sprites, 176, 96, 6, 255, 240, 210, "MGEPS2");
+        draw_text(&sprites, 140, 170, 3, 170, 220, 180,
+                  "REBIRTH ENGINE");
+        sprite_rect(&sprites, 196, 226, 248, 44,
+                    sel == 0 ? 46 : 24, sel == 0 ? 110 : 44,
+                    sel == 0 ? 60 : 34);
+        sprite_rect(&sprites, 196, 286, 248, 44,
+                    sel == 1 ? 46 : 24, sel == 1 ? 110 : 44,
+                    sel == 1 ? 60 : 34);
+        draw_text(&sprites, 252, 238, 4, 255, 255, 255, "TESTE");
+        draw_text(&sprites, 252, 298, 4, 255, 255, 255, "JOGAR");
+        draw_text(&sprites, 92, 372, 2, 190, 210, 195,
+                  "SETAS ESCOLHE  X CONFIRMA");
+        q += (sprites.count + 1) / 2;
+        q = draw_prim_end(q, 2, DRAW_RGBAQ_REGLIST);
+        q = draw_enable_tests(q, 0, &zbuffer);
+        q = draw_finish(q);
+        dma_wait_fast();
+        dma_channel_send_normal(DMA_CHANNEL_GIF, menu_packet->data,
+                                q - menu_packet->data, 0, 0);
+        draw_wait_finish();
+        graph_wait_vsync();
+        graph_set_framebuffer_filtered(frame[0].address, SCREEN_W,
+                                       GS_PSM_32, 0, 0);
+        if (pad_ready && padGetState(0, 0) == PAD_STATE_STABLE) {
+            struct padButtonStatus buttons;
+            if (padRead(0, 0, &buttons) != 0) {
+                unsigned short pressed =
+                    (unsigned short)(~buttons.btns);
+                unsigned short edge =
+                    (unsigned short)(pressed & prev);
+                if (edge & (PAD_UP | PAD_DOWN)) sel ^= 1;
+                if (edge & (PAD_CROSS | PAD_START))
+                    return sel == 0 ? 1 : 2;
+                prev = buttons.btns;
+            }
+        }
+    }
+}
+
 static float ticks_to_ms(u32 delta)
 {
     return (float)delta / 147456.0f;
@@ -6187,6 +6287,12 @@ int main(void)
     prim_color.q = 1.0f;
 
     packet = packet_init(PACKET_QWORDS, PACKET_NORMAL);
+#if MGE_EQUIV_CAPTURE
+    app_mode = 1; /* build lab antiga: direto no teste */
+#else
+    app_mode = boot_menu_select();
+#endif
+    teste_frame = 0;
     last_ticks = cpu_ticks();
 
     for (;;) {
@@ -6342,7 +6448,11 @@ int main(void)
                     (buttons.btns & PAD_SELECT)) {
                     vu_enabled = !vu_enabled;
                 }
-                if (edge & PAD_START) {
+                if ((edge & PAD_TRIANGLE) &&
+                    (pressed & PAD_SELECT)) {
+                    app_mode = 0; /* volta ao menu TESTE/JOGAR */
+                    menu_open = 0;
+                } else if (edge & PAD_START) {
                     menu_open = !menu_open;
                     menu_msg[0] = 0;
                 }
@@ -6414,7 +6524,14 @@ int main(void)
             }
         }
         if (menu_open) dt = 0.0f; /* menu pausa o jogo */
-#if MGE_EQUIV_CAPTURE
+        if (app_mode == 0) {
+            app_mode = boot_menu_select();
+            teste_frame = 0;
+            vu_enabled = 1;
+            last_ticks = cpu_ticks();
+            dt = 0.016f;
+        }
+        if (app_mode == 1) {
         /* Captura de equivalencia CPU x VU1 (so build EQUIV=1):
          * cena congelada e VU alternando por frames -- CPU nos
          * frames 0..119, VU1 em 120..239, CPU em 240..359...
@@ -6436,7 +6553,7 @@ int main(void)
          * mesma pose. Quadrados de textura/triangulo esticado
          * dependentes de angulo so no VU1. */
         {
-            long scene = (frame_count / 60) % 12;
+            long scene = (teste_frame / 60) % 12;
             float ang = (float)scene * 0.5235988f;
             float vx = vehicle.position.x;
             float vz = vehicle.position.z;
@@ -6451,9 +6568,9 @@ int main(void)
                 vehicle.position.y + 2.2f,
                 vz + cosf(yaw) * 6.5f);
             elapsed = 2.0f + (float)scene;
-            vu_enabled = ((frame_count / 30) % 2) != 0;
+            vu_enabled = ((teste_frame / 30) % 2) != 0;
         }
-#elif MGE_EQUIV_CAPTURE == 2
+#elif MGE_EQUIV_CAPTURE != 1
         /* LAB MUNDO ABERTO (feedback Maicon 2026-12-31): a cena
          * congelada nao representa o mundo aberto. 12 cenas do
          * mapa real em movimento deterministico: cada cena dura
@@ -6461,7 +6578,7 @@ int main(void)
          * boneco andando pela floresta, yaw girando, sombras
          * ligadas. Marcador vermelho=CPU verde=VU1. */
         {
-            long scene = (frame_count / 60) % 12;
+            long scene = (teste_frame / 60) % 12;
             float ang = (float)scene * 0.5235988f; /* 30 graus */
             float px = RM_DEMO_SPAWN_X + sinf(ang) * 18.0f;
             float pz = RM_DEMO_SPAWN_Z - cosf(ang) * 18.0f;
@@ -6477,14 +6594,15 @@ int main(void)
                 player.position.y + 3.4f,
                 pz + cosf(yaw) * 7.6f);
             elapsed = 2.0f + (float)scene;
-            vu_enabled = ((frame_count / 30) % 2) != 0;
+            vu_enabled = ((teste_frame / 30) % 2) != 0;
         }
 #else
-        vu_enabled = ((frame_count / 120) % 2) != 0;
+        vu_enabled = ((teste_frame / 120) % 2) != 0;
 #endif
-#else
-        elapsed += dt; if (elapsed > 3600.0f) elapsed -= 3600.0f;
-#endif
+            teste_frame++;
+        } else {
+            elapsed += dt; if (elapsed > 3600.0f) elapsed -= 3600.0f;
+        }
         if (vehicle_driving) {
             /* Passo fixo de 1/60 do nucleo, quantos couberem no
              * dt do frame (teto de 4 para nao espiralar). */
@@ -6916,6 +7034,10 @@ int main(void)
         vu_world_tris = 0;
         vu_cpu_clip_tris = 0;
         batch_drop_tris = 0;
+        fase2_skip_tris = 0;
+        fase2_guard_tris = 0;
+        fase2_cpu_tris = 0;
+        fase2_vu_batches = 0;
         /* SIM = tudo antes da emissao (fisica/colisao/audio/disco):
          * antes invisivel ao profiler. */
         mge_profiler_record(&profiler, "sim",
@@ -7476,8 +7598,7 @@ int main(void)
 
         /* Pacote B (GIF): profiler/radar por cima de tudo. */
         t0 = cpu_ticks();
-#if MGE_EQUIV_CAPTURE
-        if (1) {
+        if (app_mode == 1) {
             sprite_batch sprites;
             dma_wait_fast(); q = packet->data;
             q = draw_framebuffer(q, 0, &frame[current]);
@@ -7497,9 +7618,7 @@ int main(void)
                                     q - packet->data, 0, 0);
             draw_wait_finish();
         }
-        else
-#endif
-        if (menu_open) {
+        else if (menu_open) {
             sprite_batch sprites; char line[64]; int i;
             static const char *cats[4] = {"JOGO","GRAFICOS","FPS","CONTROLES"};
             const char *items[4][4] = {
@@ -7641,9 +7760,9 @@ int main(void)
                      (int)disc_stream.completed, disc_stream_on,
                      save_status);
             draw_text(&sprites, 12, 90, 2, 160, 255, 200, line);
-            snprintf(line, sizeof(line), "VUT %d CLIP %d DROP %d %s",
-                     vu_world_tris, vu_cpu_clip_tris, batch_drop_tris,
-                     tex_4bpp ? "4BPP" : "RGBA");
+            snprintf(line, sizeof(line), "VUT %d SKP %d GRD %d CPU %d LOT %d",
+                     vu_world_tris, fase2_skip_tris, fase2_guard_tris,
+                     fase2_cpu_tris, fase2_vu_batches);
             draw_text(&sprites, 12, 74, 2, 255, 255, 160, line);
             snprintf(line, sizeof(line), "S%.1f E%.1f W%.1f O%.1f",
                      profiler.sections[0].average_ms,
