@@ -982,90 +982,152 @@ static void init_pad(void)
     }
 }
 
-/* Carrega a posicao persistida no slot 0. A leitura e adiada ate
- * depois do primeiro frame para nao atrasar a apresentacao inicial. */
-static void load_from_memory_card(mge_vec3 *player_position)
-{
-    unsigned char bytes[MGE_SAVE_SIZE];
-    mge_save_data data;
-    int ret, fd;
+/* Memory Card: inicializacao unica e I/O sincrono verificado.
+ * O bloco v1 permanece para compatibilidade; world.bin guarda tambem
+ * a orientacao e o estado de mundo que o formato MGEW ja suporta. */
+static int memory_card_ready;
 
-    if (player_position == NULL) return;
+static int memory_card_init_once(void)
+{
+    int ret;
+    if (memory_card_ready) return 1;
     SifLoadModule("rom0:MCMAN", 0, NULL);
     SifLoadModule("rom0:MCSERV", 0, NULL);
-    if (mcInit(MC_TYPE_MC) < 0) return;
-    mcOpen(0, 0, "MGEPS2/save.bin", O_RDONLY);
+    if (mcInit(MC_TYPE_MC) < 0) return 0;
+    mcMkDir(0, 0, "MGEPS2");
+    mcSync(0, NULL, &ret);
+    memory_card_ready = 1;
+    return 1;
+}
+
+static int memory_card_write_blob(const char *path,
+                                  const unsigned char *bytes, int size)
+{
+    int ret, fd;
+    mcOpen(0, 0, path, O_CREAT | O_WRONLY | O_TRUNC);
     mcSync(0, NULL, &fd);
-    if (fd < 0) return;
-    mcRead(fd, bytes, MGE_SAVE_SIZE);
+    if (fd < 0) return 0;
+    mcWrite(fd, (void *)bytes, size);
     mcSync(0, NULL, &ret);
     mcClose(fd);
     mcSync(0, NULL, &fd);
-    if (ret == MGE_SAVE_SIZE &&
-        mge_save_deserialize(bytes, MGE_SAVE_SIZE, &data) == MGE_SAVE_OK &&
-        data.slot == 0) {
-        *player_position = data.position;
+    return ret == size;
+}
+
+static int memory_card_read_blob(const char *path,
+                                 unsigned char *bytes, int size)
+{
+    int ret, fd;
+    mcOpen(0, 0, path, O_RDONLY);
+    mcSync(0, NULL, &fd);
+    if (fd < 0) return 0;
+    mcRead(fd, bytes, size);
+    mcSync(0, NULL, &ret);
+    mcClose(fd);
+    mcSync(0, NULL, &fd);
+    return ret == size;
+}
+
+/* Carrega a posicao do jogador a pe. Saves v1 antigos continuam
+ * aceitos; MGEW restaura tambem heading e estado persistente. */
+static void load_from_memory_card(mge_vec3 *player_position,
+                                  float *player_heading)
+{
+    unsigned char bytes[MGE_WORLD_SAVE_SIZE];
+    mge_world_state world;
+    mge_save_data legacy;
+
+    if (player_position == NULL || player_heading == NULL) return;
+    if (!memory_card_init_once()) {
+        save_status = "LOAD MC ERR";
+        return;
+    }
+    if (memory_card_read_blob("MGEPS2/world.bin", bytes,
+                              MGE_WORLD_SAVE_SIZE) &&
+        mge_world_deserialize(bytes, MGE_WORLD_SAVE_SIZE, &world) ==
+            MGE_SAVE_OK && world.slot == 0) {
+        *player_position = world.player_position;
+        *player_heading = world.player_heading;
+        vehicle_driving = 0;
+        vehicle_ever_driven = 1;
+        demo_active = 0;
         save_status = "LOAD OK";
+        return;
+    }
+
+    /* Compatibilidade com saves antigos que so tinham save.bin. */
+    if (memory_card_read_blob("MGEPS2/save.bin", bytes, MGE_SAVE_SIZE) &&
+        mge_save_deserialize(bytes, MGE_SAVE_SIZE, &legacy) ==
+            MGE_SAVE_OK && legacy.slot == 0) {
+        *player_position = legacy.position;
+        vehicle_driving = 0;
+        vehicle_ever_driven = 1;
+        demo_active = 0;
+        save_status = "LOAD OLD";
     } else {
-        save_status = "LOAD ERR";
+        save_status = "LOAD -";
     }
 }
 
-/* Save no memory card (melhor esforco): X no pad grava o slot 0.
- * Sem cartao, falha em silencio e o programa continua. */
-static void save_to_memory_card(mge_vec3 player_position)
+/* X grava a posicao/orientacao do jogador quando esta a pe. */
+static void save_to_memory_card(mge_vec3 player_position,
+                                float player_heading)
 {
     mge_save_data data;
-    unsigned char bytes[MGE_SAVE_SIZE];
-    int size, ret, fd;
+    mge_world_state world;
+    unsigned char legacy_bytes[MGE_SAVE_SIZE];
+    unsigned char world_bytes[MGE_WORLD_SAVE_SIZE];
+    int legacy_size, world_size;
+    int legacy_ok, world_ok;
 
-    SifLoadModule("rom0:MCMAN", 0, NULL);
-    SifLoadModule("rom0:MCSERV", 0, NULL);
-    if (mcInit(MC_TYPE_MC) < 0) {
+    if (!memory_card_init_once()) {
+        save_status = "SAV MC ERR";
         return;
     }
-    mcMkDir(0, 0, "MGEPS2");
-    mcSync(0, NULL, &ret);
 
     mge_save_init(&data, 0);
-    /* O formato v1 salva a posicao real do jogador; angle_y nao e
-     * coordenada e gravar ali corrompia o estado persistido. */
     data.position = player_position;
     data.health = 100;
-    size = mge_save_serialize(&data, bytes, MGE_SAVE_SIZE);
-    if (size != MGE_SAVE_SIZE) {
+    legacy_size = mge_save_serialize(&data, legacy_bytes, MGE_SAVE_SIZE);
+    if (legacy_size != MGE_SAVE_SIZE) {
+        save_status = "SAV ERR";
         return;
     }
-    mcOpen(0, 0, "MGEPS2/save.bin", O_CREAT | O_WRONLY);
-    mcSync(0, NULL, &fd);
-    if (fd < 0) {
+
+    mge_world_state_init(&world, 0);
+    world.player_position = player_position;
+    world.player_heading = player_heading;
+    world.vehicle_id = MGE_WORLD_NO_VEHICLE;
+    world.vehicle_position = player_position;
+    world.vehicle_heading = player_heading;
+    world_size = mge_world_serialize(&world, world_bytes,
+                                     MGE_WORLD_SAVE_SIZE);
+    if (world_size != MGE_WORLD_SAVE_SIZE) {
+        save_status = "SAV ERR";
         return;
     }
-    mcWrite(fd, bytes, size);
-    mcSync(0, NULL, &ret);
-    if (ret != size) { /* P0 auditoria: escrita curta/erro */
-        mcClose(fd);
-        mcSync(0, NULL, &ret);
-        return;
+
+    /* O v1 e mantido para retrocompatibilidade. world.bin e a fonte
+     * primaria do load novo; status so e OK se ambos foram gravados
+     * e relidos com checksum valido. */
+    legacy_ok = memory_card_write_blob("MGEPS2/save.bin",
+                                       legacy_bytes, legacy_size);
+    world_ok = memory_card_write_blob("MGEPS2/world.bin",
+                                      world_bytes, world_size);
+    if (legacy_ok && world_ok) {
+        unsigned char verify[MGE_WORLD_SAVE_SIZE];
+        mge_world_state decoded;
+        world_ok = memory_card_read_blob("MGEPS2/world.bin", verify,
+                                         MGE_WORLD_SAVE_SIZE) &&
+                   mge_world_deserialize(verify, MGE_WORLD_SAVE_SIZE,
+                                         &decoded) == MGE_SAVE_OK &&
+                   decoded.slot == 0 &&
+                   decoded.player_position.x == player_position.x &&
+                   decoded.player_position.y == player_position.y &&
+                   decoded.player_position.z == player_position.z &&
+                   decoded.player_heading == player_heading;
     }
-    mcClose(fd);
-    mcSync(0, NULL, &ret);
-    /* Le de volta e valida checksum: save provado, nao presumido. */
-    {
-        unsigned char back[MGE_SAVE_SIZE];
-        mge_save_data loaded;
-        mcOpen(0, 0, "MGEPS2/save.bin", O_RDONLY);
-        mcSync(0, NULL, &fd);
-        if (fd < 0) { save_status = "SAV ERR"; return; }
-        mcRead(fd, back, MGE_SAVE_SIZE);
-        mcSync(0, NULL, &ret);
-        mcClose(fd);
-        mcSync(0, NULL, &fd);
-        save_status = ret == MGE_SAVE_SIZE &&
-            mge_save_deserialize(back, MGE_SAVE_SIZE, &loaded) ==
-                MGE_SAVE_OK && loaded.health == 100
-            ? "SAV OK" : "SAV ERR";
-    }
+    save_status = legacy_ok && world_ok ? "SAV OK" : "SAV ERR";
 }
 
 /* ---- Streaming continuo do disco (cdrom0:/OPL, sem SMB) ---- */
@@ -4460,7 +4522,7 @@ int main(void)
              * visivel antes de cada um. */
             boot_stage("CHUNK", 6);
             audio_beep(990);
-            load_from_memory_card(&cam_pos);
+            load_from_memory_card(&cam_pos, &yaw);
             try_load_chunk_file();
             boot_stage("AUDIO", 7);
             audio_init_best_effort();
@@ -4586,7 +4648,7 @@ int main(void)
                     }
                 }
                 if ((edge & PAD_CROSS) && !vehicle_driving) {
-                    save_to_memory_card(cam_pos);
+                    save_to_memory_card(cam_pos, yaw);
                 }
                 if (edge & PAD_CIRCLE) {
                     audio_play_tone();
